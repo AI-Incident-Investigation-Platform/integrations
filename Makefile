@@ -1,31 +1,34 @@
 .PHONY: help check lint-fix test test-integration test-all migrate upgrade run
 
+UV_RUN := uv run --locked
+LOCAL_ENV := $(if $(wildcard .env),--env-file .env)
+
 help:
 	@echo "check, lint-fix, test, test-integration, test-all, migrate, upgrade, run"
 
 check:
-	uv run ruff format --check src tests
-	uv run ruff check src tests
-	uv run mypy src tests
+	$(UV_RUN) ruff format --check src tests
+	$(UV_RUN) ruff check src tests
+	$(UV_RUN) mypy src tests
 
 lint-fix:
-	uv run ruff format src tests
-	uv run ruff check --fix src tests
+	$(UV_RUN) ruff format src tests
+	$(UV_RUN) ruff check --fix src tests
 
 test:
-	uv run pytest tests/unit
+	$(UV_RUN) pytest tests/unit
 
 test-integration:
-	uv run pytest tests/integration
+	$(UV_RUN) pytest tests/integration
 
 test-all:
-	uv run pytest tests
+	$(UV_RUN) pytest tests
 
 migrate:
-	uv run alembic revision --autogenerate -m "$(MSG)"
+	$(UV_RUN) $(LOCAL_ENV) alembic revision --autogenerate -m "$(MSG)"
 
 upgrade:
-	uv run alembic upgrade head
+	$(UV_RUN) $(LOCAL_ENV) alembic upgrade head
 
 run:
-	uv run python -m src
+	$(UV_RUN) $(LOCAL_ENV) python -m src
