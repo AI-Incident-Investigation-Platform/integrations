@@ -4,7 +4,8 @@ from typing import Annotated
 from uuid import UUID
 
 from aiip_kit.access.model import Principal
-from fastapi import APIRouter, Depends, Header, Query, status
+from aiip_kit.errors import PermissionDeniedError
+from fastapi import APIRouter, Cookie, Depends, Header, Query, Request, status
 
 from src.api.explorer import Explorer
 from src.api.schemas import (
@@ -24,11 +25,25 @@ Authenticate = Callable[[str | None], Awaitable[Principal]]
 
 
 def build_router(
-    service: IntegrationService, explorer: Explorer, authenticate: Authenticate
+    service: IntegrationService,
+    explorer: Explorer,
+    authenticate: Authenticate,
+    allowed_origins: frozenset[str],
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["integrations"])
 
-    async def principal(authorization: Annotated[str | None, Header()] = None) -> Principal:
+    async def principal(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+        access_token: Annotated[str | None, Cookie()] = None,
+    ) -> Principal:
+        if authorization is None and access_token:
+            if (
+                request.method in {"POST", "PUT", "PATCH", "DELETE"}
+                and request.headers.get("origin") not in allowed_origins
+            ):
+                raise PermissionDeniedError("integrations.origin")
+            authorization = f"Bearer {access_token}"
         return await authenticate(authorization)
 
     User = Annotated[Principal, Depends(principal)]

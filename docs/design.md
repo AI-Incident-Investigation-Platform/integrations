@@ -1,5 +1,14 @@
 # Service design
 
+2026-11-26: Browser requests accept the shared `aiip` user JWT from the access
+cookie. Cookie requests using a write method require an allowed Origin.
+Authentication verifies the signature and checks the auth session key in
+Dragonfly. Domain operations check project permissions separately.
+
+Traefik routes the public API with the same rate limit as projects.
+Health probes and metrics use the internal Service port. Request logs and
+responses carry the trace ID, and `OTLP_ENDPOINT` enables trace export.
+
 ## Decisions
 
 2026-11-17: Connectors and repositories store only public settings in their main rows.

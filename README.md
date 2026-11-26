@@ -7,9 +7,12 @@ associated data and never returned from public endpoints.
 
 ## Local development
 
-Use Python 3.14 and `uv sync`. Copy `.env.example` to `.env` and configure the database,
+Use Python 3.14 and `uv sync --locked`. Copy `.env.example` to `.env` and configure the database,
 RabbitMQ, Dragonfly, auth service client and a random 32-byte credential key. Run `make
 upgrade`, `make check`, `make test`, then `make run`.
+
+Set `ALLOWED_ORIGINS` to the browser origins for cookie-authenticated writes,
+and `OTLP_ENDPOINT` to the trace collector URL when exporting traces.
 
 Outbound endpoints must use public HTTPS URLs. The service rejects private IP literals and
 DNS answers and never follows redirects. For production, enforce matching egress network

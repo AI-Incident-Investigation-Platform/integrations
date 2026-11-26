@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from src.api.explorer import Explorer
 from src.api.service import IntegrationService
 from src.core.db.models import outbox
+from src.core.observability import setup_logging, setup_tracing
 from src.core.user_auth import JwtUserAuthenticator
 from src.main import create_app
 from src.security import CredentialCipher, PublicHTTPTransport
@@ -38,6 +39,8 @@ class Config(BaseSettings):
     projects_url: str = "http://projects.apps:8003"
     auth_client_id: str = "integrations"
     auth_client_secret: str = Field(min_length=1)
+    allowed_origins: frozenset[str] = frozenset({"http://localhost", "https://localhost"})
+    otlp_endpoint: str | None = None
     port: int = 8007
     bind_host: str = "0.0.0.0"
 
@@ -60,7 +63,7 @@ explorer_http = httpx.AsyncClient(
 )
 redis = Redis.from_url(cfg.cache_url, decode_responses=True)
 keys = JwksKeys(internal_http, f"{cfg.auth_url.rstrip('/')}/.well-known/jwks.json")
-authenticator = JwtUserAuthenticator(keys)
+authenticator = JwtUserAuthenticator(keys, redis)
 service_tokens = AuthServiceTokenProvider(
     internal_http, cfg.auth_url, cfg.auth_client_id, cfg.auth_client_secret
 )
@@ -80,6 +83,7 @@ stop = asyncio.Event()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
     connection = await aio_pika.connect_robust(cfg.rabbitmq_url)
     channel = await connection.channel(publisher_confirms=True)
     await Consumer(
@@ -105,10 +109,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await internal_http.aclose()
         await redis.aclose()
         await engine.dispose()
+        tracer.shutdown()
 
 
-app = create_app(service, explorer, authenticator.authenticate)
+app = create_app(service, explorer, authenticator.authenticate, allowed_origins=cfg.allowed_origins)
 app.router.lifespan_context = lifespan
+tracer = setup_tracing(app, engine, cfg.otlp_endpoint)
 
 
 @app.get("/ready")
