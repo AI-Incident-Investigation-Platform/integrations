@@ -18,6 +18,7 @@ from src.worker.cleanup import CleanupWorker
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-001")
 async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
     url = os.environ.get("TEST_DATABASE_URL", "")
     if not url or make_url(url).database != "integrations_test":
@@ -102,6 +103,7 @@ async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-002")
 async def test_project_deletion_arrives_from_rabbitmq() -> None:
     database_url = os.environ.get("TEST_DATABASE_URL", "")
     rabbit_url = os.environ.get("TEST_RABBITMQ_URL", "")

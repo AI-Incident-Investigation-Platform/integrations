@@ -32,6 +32,7 @@ def make_explorer(client: httpx.AsyncClient, endpoint_url: str) -> Explorer:
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-007")
 async def test_loki_live_cursor_pages_real_query_range() -> None:
     endpoint = os.environ.get("TEST_LOKI_URL")
     if not endpoint:
@@ -77,6 +78,7 @@ async def test_loki_live_cursor_pages_real_query_range() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-008")
 async def test_tempo_live_search_validates_and_pages_real_traces() -> None:
     query_url = os.environ.get("TEST_TEMPO_URL")
     ingest_url = os.environ.get("TEST_TEMPO_OTLP_URL")

@@ -15,6 +15,7 @@ from src.security import CredentialCipher
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-003")
 async def test_explorer_sends_encrypted_connector_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

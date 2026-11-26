@@ -13,6 +13,7 @@ from src.security import CredentialCipher
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-006")
 async def test_topology_scan_emits_each_trace_once(monkeypatch: pytest.MonkeyPatch) -> None:
     url = os.environ.get("TEST_DATABASE_URL", "")
     if not url or make_url(url).database != "integrations_test":
@@ -51,7 +52,7 @@ async def test_topology_scan_emits_each_trace_once(monkeypatch: pytest.MonkeyPat
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/search":
             return httpx.Response(200, json={"traces": [{"traceID": trace_id}]})
-        assert request.url.path == "/api/traces/" + trace_id
+        assert request.url.path == "/api/traces/" + trace_id.zfill(32)
         return httpx.Response(
             200,
             json={

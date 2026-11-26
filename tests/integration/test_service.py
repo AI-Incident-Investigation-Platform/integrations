@@ -15,6 +15,7 @@ from src.security import CredentialCipher
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-004")
 async def test_connector_health_check_persists_status_and_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -87,6 +88,7 @@ async def test_connector_health_check_persists_status_and_event(
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-005")
 async def test_connector_list_pages_without_repeating_rows() -> None:
     url = os.environ.get("TEST_DATABASE_URL", "")
     if not url or make_url(url).database != "integrations_test":

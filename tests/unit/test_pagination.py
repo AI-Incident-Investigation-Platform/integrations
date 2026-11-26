@@ -29,12 +29,14 @@ def explorer_with(client: httpx.AsyncClient) -> Explorer:
     return explorer
 
 
+@pytest.mark.case(id="INT-010")
 def test_tempo_short_trace_id_is_normalized_for_detail_lookup() -> None:
     assert normalize_trace_id("1") == "0" * 31 + "1"
     assert normalize_trace_id("not-a-trace") is None
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-011")
 async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
     project_id, environment_id, service_id = uuid7(), uuid7(), uuid7()
     end = datetime.now(UTC).replace(microsecond=0)
@@ -95,6 +97,7 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-012")
 async def test_tempo_cursor_validates_each_trace_and_pages_time_segments() -> None:
     project_id, environment_id, service_id = uuid7(), uuid7(), uuid7()
     end = datetime.now(UTC).replace(microsecond=0)
@@ -167,6 +170,7 @@ async def test_tempo_cursor_validates_each_trace_and_pages_time_segments() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-013")
 async def test_tempo_rejects_saturated_one_second_interval() -> None:
     project_id, environment_id, service_id = uuid7(), uuid7(), uuid7()
     end = datetime.now(UTC).replace(microsecond=0)

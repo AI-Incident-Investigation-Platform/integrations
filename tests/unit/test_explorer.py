@@ -10,6 +10,7 @@ from src.security import CredentialCipher
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-009")
 async def test_foreign_trace_detail_is_not_found() -> None:
     project, environment = uuid7(), uuid7()
 

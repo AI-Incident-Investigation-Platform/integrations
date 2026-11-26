@@ -10,6 +10,7 @@ from src.api.service import public_config
 from src.security import CredentialCipher, PublicNetworkBackend, validate_url
 
 
+@pytest.mark.case(id="INT-014")
 def test_credentials_are_bound_to_owner_and_ciphertext_is_not_plaintext() -> None:
     cipher = CredentialCipher({"v1": bytes(range(32))}, "v1")
     owner = uuid7()
@@ -31,16 +32,19 @@ def test_credentials_are_bound_to_owner_and_ciphertext_is_not_plaintext() -> Non
         "https://user:pass@example.com",
     ],
 )
+@pytest.mark.case(id="INT-015")
 def test_private_and_unsafe_urls_rejected(url: str) -> None:
     with pytest.raises(ValueError):
         validate_url(url)
 
 
+@pytest.mark.case(id="INT-016")
 def test_public_config_disallows_extra_secret_fields() -> None:
     with pytest.raises(ValueError):
         public_config("loki", {"url": "https://example.com", "token": "secret"})
 
 
+@pytest.mark.case(id="INT-017")
 def test_explorer_escapes_text_and_forbids_raw_promql() -> None:
     project, env, service = uuid7(), uuid7(), uuid7()
     query = logql([service], '"} |= .*', project, env)
@@ -49,6 +53,7 @@ def test_explorer_escapes_text_and_forbids_raw_promql() -> None:
         promql("sum(up)", [service])
 
 
+@pytest.mark.case(id="INT-018")
 def test_explorer_window_capped_at_24_hours() -> None:
     now = datetime.now(UTC)
     with pytest.raises(ValueError):
@@ -56,6 +61,7 @@ def test_explorer_window_capped_at_24_hours() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="INT-019")
 async def test_external_connect_pins_validated_public_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
