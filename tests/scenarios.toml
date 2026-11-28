@@ -1,0 +1,143 @@
+[[scenario]]
+id = "INT-001"
+title = "Удаление проекта убирает секреты и подтверждается один раз"
+layer = "integration"
+domain = "cleanup"
+
+[[scenario]]
+id = "INT-002"
+title = "Команда удаления проекта приходит через RabbitMQ"
+layer = "integration"
+domain = "cleanup"
+
+[[scenario]]
+id = "INT-003"
+title = "Explorer использует расшифрованный токен только для запроса к коннектору"
+layer = "integration"
+domain = "explorer_credential"
+
+[[scenario]]
+id = "INT-004"
+title = "Проверка коннектора сохраняет статус и событие"
+layer = "integration"
+domain = "service"
+
+[[scenario]]
+id = "INT-005"
+title = "Страницы коннекторов не повторяют записи"
+layer = "integration"
+domain = "service"
+
+[[scenario]]
+id = "INT-006"
+title = "Топология публикуется один раз для каждого trace"
+layer = "integration"
+domain = "topology_scan"
+
+[[scenario]]
+id = "INT-007"
+title = "Курсор Loki возвращает страницы из реального query_range"
+layer = "integration"
+domain = "upstream_live"
+
+[[scenario]]
+id = "INT-008"
+title = "Поиск Tempo проверяет принадлежность trace и разбивает результаты на страницы"
+layer = "integration"
+domain = "upstream_live"
+
+[[scenario]]
+id = "INT-009"
+title = "Чужой trace недоступен"
+layer = "unit"
+domain = "explorer"
+
+[[scenario]]
+id = "INT-010"
+title = "Короткий trace ID Tempo дополняется перед чтением деталей"
+layer = "unit"
+domain = "pagination"
+
+[[scenario]]
+id = "INT-011"
+title = "Курсор Loki сохраняет записи с одинаковой отметкой времени"
+layer = "unit"
+domain = "pagination"
+
+[[scenario]]
+id = "INT-012"
+title = "Курсор Tempo проверяет каждый trace и листает временные сегменты"
+layer = "unit"
+domain = "pagination"
+
+[[scenario]]
+id = "INT-013"
+title = "Tempo отклоняет переполненный секундный интервал"
+layer = "unit"
+domain = "pagination"
+
+[[scenario]]
+id = "INT-014"
+title = "Шифртекст привязан к владельцу и скрывает токен"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-015"
+title = "Внутренние адреса и небезопасные URL отклоняются"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-016"
+title = "Публичная конфигурация отклоняет секретные поля"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-017"
+title = "Explorer экранирует текст и отклоняет сырой PromQL"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-018"
+title = "Окно Explorer ограничено 24 часами"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-019"
+title = "Соединение использует проверенный публичный адрес"
+layer = "unit"
+domain = "security"
+
+[[scenario]]
+id = "INT-020"
+title = "Рёбра trace требуют меток проекта и окружения"
+layer = "unit"
+domain = "topology"
+
+[[scenario]]
+id = "INT-021"
+title = "Наблюдение использует хронологическое окно и последнее время ребра"
+layer = "unit"
+domain = "topology"
+
+[[scenario]]
+id = "INT-022"
+title = "Trace с чрезмерным числом ресурсов отклоняется"
+layer = "unit"
+domain = "topology"
+
+[[scenario]]
+id = "INT-023"
+title = "Токен пользователя действителен только пока жива сессия"
+layer = "unit"
+domain = "user_auth"
+
+[[scenario]]
+id = "INT-024"
+title = "Запись с access-cookie требует разрешённый Origin"
+layer = "unit"
+domain = "user_auth"

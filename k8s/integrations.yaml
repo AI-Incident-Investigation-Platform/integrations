@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: integrations
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: integrations}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: integrations}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8007"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: integrations
+          image: aiip-integrations:latest
+          ports:
+            - name: http
+              containerPort: 8007
+          envFrom:
+            - secretRef: {name: integrations}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 1
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 160Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: integrations
+spec:
+  selector: {app: integrations}
+  ports:
+    - name: http
+      port: 8007
+      targetPort: http
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: integrations-ratelimit
+spec:
+  rateLimit:
+    average: 50
+    burst: 100
+    period: 1s
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: integrations
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: apps-integrations-ratelimit@kubernetescrd
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api/v1/integration-types
+            pathType: Exact
+            backend: &integrations_http
+              service: {name: integrations, port: {name: http}}
+          - path: /api/v1/integrations
+            pathType: Prefix
+            backend: *integrations_http
+          - path: /api/v1/repositories
+            pathType: Prefix
+            backend: *integrations_http
+          - path: /api/v1/telemetry
+            pathType: Prefix
+            backend: *integrations_http
