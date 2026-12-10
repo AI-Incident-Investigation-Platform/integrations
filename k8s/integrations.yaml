@@ -24,12 +24,11 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: integrations
-          image: aiip-integrations:latest
+          image: aiip-integrations:dev
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 8007
-          envFrom:
-            - secretRef: {name: integrations}
           readinessProbe:
             httpGet: {path: /ready, port: http}
             periodSeconds: 5
@@ -51,6 +50,14 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: secret
+              mountPath: /app/config.toml
+              subPath: config.toml
+      volumes:
+        - name: secret
+          secret:
+            secretName: integrations
 ---
 apiVersion: v1
 kind: Service

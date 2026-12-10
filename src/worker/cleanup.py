@@ -1,44 +1,30 @@
+from aiip_kit.messaging.consumer import Binding, Consumer, QueueSpec
 from aiip_kit.messaging.message import Actor, MessageV1
-from aiip_kit.messaging.topology import Destination
-from aiip_kit.outbox.inbox import InboxGuard
-from aiip_kit.outbox.writer import OutboxWriter
-from sqlalchemy import delete, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from aiip_kit.messaging.topology import Destination, events_exchange
+from aio_pika.abc import AbstractChannel
+from dishka import AsyncContainer
 
-from src.core.db.models import AuditEvent, Credential, Integration, Repository, inbox, outbox
+from src.core.db.uow import UnitOfWork
 
 
 class CleanupWorker:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
-        self.sessions = sessions
-        self.guard = InboxGuard(inbox)
-        self.writer = OutboxWriter(outbox)
+    def __init__(self, uow: UnitOfWork) -> None:
+        self._uow = uow
 
-    async def handle(self, message: MessageV1, attempt: int) -> None:
+    async def handle(self, message: MessageV1) -> None:
         if message.type != "project.deleting" or message.project_id is None:
             raise ValueError("Unknown project event")
         if message.lifecycle_version is None:
             raise ValueError("Project lifecycle version is required")
         project_id = message.project_id
-        connector_ids = select(Integration.id).where(Integration.project_id == project_id)
-        repository_ids = select(Repository.id).where(Repository.project_id == project_id)
-        async with self.sessions.begin() as session:
-            if not await self.guard.accept(session, "project.deleting", message):
+        async with self._uow:
+            if not await self._uow.accept_message("project.deleting", message):
                 return
-            await session.execute(
-                delete(Credential).where(
-                    or_(
-                        Credential.owner_id.in_(connector_ids),
-                        Credential.owner_id.in_(repository_ids),
-                    )
-                )
-            )
-            await session.execute(delete(Integration).where(Integration.project_id == project_id))
-            await session.execute(delete(Repository).where(Repository.project_id == project_id))
-            await session.execute(delete(AuditEvent).where(AuditEvent.project_id == project_id))
-            await session.execute(
-                delete(outbox).where(outbox.c.body["project_id"].astext == str(project_id))
-            )
+            await self._uow.credentials.delete_project(project_id)
+            await self._uow.integrations.delete_project(project_id)
+            await self._uow.repositories.delete_project(project_id)
+            await self._uow.audit.delete_project(project_id)
+            await self._uow.delete_project_messages(project_id)
             done = message.caused(
                 "cleanup.completed",
                 "integrations",
@@ -50,6 +36,21 @@ class CleanupWorker:
                 kind="command",
                 actor=Actor(kind="service", id="integrations"),
             )
-            await self.writer.add(
-                session, done, Destination.command("projects", "cleanup.completed")
-            )
+            await self._uow.add_message(done, Destination.command("projects", "cleanup.completed"))
+            await self._uow.commit()
+
+
+async def start_cleanup_consumer(channel: AbstractChannel, container: AsyncContainer) -> None:
+    async def handle(message: MessageV1, attempt: int) -> None:
+        async with container() as scope:
+            worker = await scope.get(CleanupWorker)
+            await worker.handle(message)
+
+    await Consumer(
+        channel,
+        QueueSpec(
+            "integrations.projects-events",
+            [Binding(events_exchange("projects"), "topic", "project.deleting")],
+        ),
+        handle,
+    ).start()

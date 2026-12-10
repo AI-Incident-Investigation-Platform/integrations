@@ -4,8 +4,9 @@ from uuid import uuid7
 import httpx
 import pytest
 
-from src.api.explorer import Explorer
-from src.api.service import NotFound
+from src.api.exc.integrations import NotFound
+from src.api.telemetry.service import TelemetryService
+from src.core.telemetry.client import TelemetryClient
 from src.security import CredentialCipher
 
 
@@ -19,10 +20,10 @@ async def test_foreign_trace_detail_is_not_found() -> None:
             return SimpleNamespace(lifecycle_version=1)
 
     async with httpx.AsyncClient() as client:
-        explorer = Explorer(
+        explorer = TelemetryService(
             None,  # type: ignore[arg-type]
             Access(),  # type: ignore[arg-type]
-            client,
+            TelemetryClient(client),
             CredentialCipher({"v1": bytes(range(32))}, "v1"),
         )
 

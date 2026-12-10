@@ -4,13 +4,16 @@ from uuid import uuid7
 
 import httpx
 import pytest
+from aiip_kit.access.model import Principal
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.api.schemas import IntegrationWrite
-from src.api.service import IntegrationService
+from src.api.integrations.dto import CreateConnector
+from src.api.integrations.service import IntegrationService
+from src.core.connectors.health import ConnectorHealthService
 from src.core.db.models import HealthCheck, Integration, outbox
+from src.core.db.uow import UnitOfWork
 from src.security import CredentialCipher
 
 
@@ -29,24 +32,32 @@ async def test_connector_health_check_persists_status_and_event(
 
     class Access:
         async def require(self, user: object, project: object, permission: str) -> object:
+            assert not session.in_transaction()
             return SimpleNamespace(lifecycle_version=1)
 
     async def public_url(value: str) -> str:
         return value
 
-    monkeypatch.setattr("src.api.service.resolve_public_url", public_url)
+    monkeypatch.setattr("src.core.connectors.health.resolve_public_url", public_url)
 
     def respond(request: httpx.Request) -> httpx.Response:
+        assert not session.in_transaction()
         assert request.headers["Authorization"] == "Bearer test-token"
         assert request.url.path == "/ready"
         return httpx.Response(200)
 
     try:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            service = IntegrationService(sessions, Access(), cipher, client)  # type: ignore[arg-type]
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+            sessions() as session,
+        ):
+            uow = UnitOfWork(session)
+            health = ConnectorHealthService(uow, cipher, client)
+            service = IntegrationService(uow, Access(), cipher, health)  # type: ignore[arg-type]
+            user = Principal(user_id=uuid7(), session_id=uuid7())
             created = await service.create_integration(
-                SimpleNamespace(user_id=uuid7()),  # type: ignore[arg-type]
-                IntegrationWrite(
+                user,
+                CreateConnector(
                     project_id=project_id,
                     environment_id=environment_id,
                     type="loki",
@@ -56,8 +67,8 @@ async def test_connector_health_check_persists_status_and_event(
                 ),
             )
             assert created.status == "untested"
-            assert "test-token" not in created.model_dump_json()
-            result = await service.test_integration(None, created.id)
+            assert "test-token" not in repr(created)
+            result = await service.test_integration(user, created.id)
             assert result.status == "connected"
             async with sessions() as session:
                 connector = await session.get(Integration, created.id)
@@ -114,26 +125,26 @@ async def test_connector_list_pages_without_repeating_rows() -> None:
                     for index in range(101)
                 ]
             )
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient() as client, sessions() as session:
+            uow = UnitOfWork(session)
+            cipher = CredentialCipher({"v1": bytes(range(32))}, "v1")
             service = IntegrationService(
-                sessions,
+                uow,
                 Access(),  # type: ignore[arg-type]
-                CredentialCipher({"v1": bytes(range(32))}, "v1"),
-                client,
+                cipher,
+                ConnectorHealthService(uow, cipher, client),
             )
-            first = await service.list_integrations(None, project_id, None, None)  # type: ignore[arg-type]
-            assert len(first["items"]) == 100
-            assert first["next_cursor"] is not None
-            second = await service.list_integrations(
+            first, cursor = await service.list_integrations(None, project_id, None, None)  # type: ignore[arg-type]
+            assert len(first) == 100
+            assert cursor is not None
+            second, next_cursor = await service.list_integrations(
                 None,  # type: ignore[arg-type]
                 project_id,
                 None,
-                first["next_cursor"],
+                cursor,
             )
-            assert len(second["items"]) == 1
-            assert second["next_cursor"] is None
-            assert {item.id for item in first["items"]}.isdisjoint(
-                {item.id for item in second["items"]}
-            )
+            assert len(second) == 1
+            assert next_cursor is None
+            assert {item.id for item in first}.isdisjoint(item.id for item in second)
     finally:
         await engine.dispose()

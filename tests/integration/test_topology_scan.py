@@ -7,9 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.api.explorer import Explorer
 from src.core.db.models import Integration, outbox
+from src.core.db.uow import UnitOfWork
+from src.core.telemetry.client import TelemetryClient
 from src.security import CredentialCipher
+from src.worker.topology import TopologyCursor, TopologyService
 
 
 @pytest.mark.asyncio
@@ -47,7 +49,7 @@ async def test_topology_scan_emits_each_trace_once(monkeypatch: pytest.MonkeyPat
     async def public_url(value: str) -> str:
         return value
 
-    monkeypatch.setattr("src.api.explorer.resolve_public_url", public_url)
+    monkeypatch.setattr("src.worker.topology.resolve_public_url", public_url)
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/search":
@@ -78,17 +80,18 @@ async def test_topology_scan_emits_each_trace_once(monkeypatch: pytest.MonkeyPat
                     status="connected",
                 )
             )
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            explorer = Explorer(
-                sessions,
-                None,  # type: ignore[arg-type]
-                client,
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+            sessions() as session,
+        ):
+            scanner = TopologyService(
+                UnitOfWork(session),
+                TelemetryClient(client),
                 CredentialCipher({"v1": bytes(range(32))}, "v1"),
             )
-            explorer.scan_after = UUID(int=integration_id.int - 1)
-            await explorer.scan_topology_once()
-            explorer.scan_after = UUID(int=integration_id.int - 1)
-            await explorer.scan_topology_once()
+            after = UUID(int=integration_id.int - 1)
+            await scanner.scan(TopologyCursor(after))
+            await scanner.scan(TopologyCursor(after))
         async with sessions() as session:
             rows = (
                 (

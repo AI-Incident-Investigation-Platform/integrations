@@ -1,0 +1,64 @@
+from collections.abc import Sequence
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import delete, select
+
+from src.core.db.models import Integration
+from src.core.db.repositories.base import BaseRepository
+
+
+class IntegrationRepository(BaseRepository[Integration]):
+    model = Integration
+
+    async def get(self, id: UUID, *, for_update: bool = False) -> Integration | None:
+        return await self._session.get(self.model, id, with_for_update=for_update)
+
+    async def project_id(self, id: UUID) -> UUID | None:
+        return await self._session.scalar(select(self.model.project_id).where(self.model.id == id))
+
+    async def list_page(
+        self, project_id: UUID, environment_id: UUID | None, after: UUID | None
+    ) -> Sequence[Integration]:
+        query = select(self.model).where(self.model.project_id == project_id)
+        if environment_id is not None:
+            query = query.where(self.model.environment_id == environment_id)
+        if after is not None:
+            query = query.where(self.model.id > after)
+        return (await self._session.scalars(query.order_by(self.model.id).limit(101))).all()
+
+    async def due(self, now: datetime) -> Sequence[Integration]:
+        query = (
+            select(self.model)
+            .where(self.model.next_check_at <= now)
+            .with_for_update(skip_locked=True)
+            .limit(20)
+        )
+        return (await self._session.scalars(query)).all()
+
+    async def connected_source(
+        self, project_id: UUID, environment_id: UUID, kind: str
+    ) -> Integration | None:
+        return await self._session.scalar(
+            select(self.model)
+            .where(
+                self.model.project_id == project_id,
+                self.model.environment_id == environment_id,
+                self.model.type == kind,
+                self.model.status == "connected",
+            )
+            .limit(1)
+        )
+
+    async def topology_sources(self, after: UUID | None) -> Sequence[Integration]:
+        query = select(self.model).where(
+            self.model.type == "tempo",
+            self.model.status == "connected",
+            self.model.environment_id.is_not(None),
+        )
+        if after is not None:
+            query = query.where(self.model.id > after)
+        return (await self._session.scalars(query.order_by(self.model.id).limit(10))).all()
+
+    async def delete_project(self, project_id: UUID) -> None:
+        await self._session.execute(delete(self.model).where(self.model.project_id == project_id))

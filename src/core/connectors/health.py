@@ -1,0 +1,106 @@
+import random
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import UUID
+
+import httpx
+from aiip_kit.messaging.message import Actor, MessageV1
+from aiip_kit.messaging.topology import Destination
+
+from src.core.db.models import HealthCheck
+from src.core.db.uow import UnitOfWork
+from src.security import CredentialCipher, resolve_public_url
+
+
+class ConnectorNotFoundError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    status: Literal["connected", "disconnected"]
+    latency_ms: int
+    message: str
+    tested_at: datetime
+
+
+class ConnectorHealthService:
+    def __init__(self, uow: UnitOfWork, cipher: CredentialCipher, http: httpx.AsyncClient) -> None:
+        self._uow = uow
+        self._cipher = cipher
+        self._http = http
+
+    async def check(
+        self, id: UUID, actor_id: UUID | None = None, lifecycle_version: int | None = None
+    ) -> CheckResult:
+        async with self._uow:
+            row = await self._uow.integrations.get(id)
+            credential = await self._uow.credentials.get(id)
+            if row is None:
+                raise ConnectorNotFoundError
+            endpoint = row.config_public["url"]
+            kind = row.type
+        headers = {}
+        if credential:
+            secret = self._cipher.decrypt(id, credential.key_id, credential.ciphertext)
+            headers["Authorization"] = f"Bearer {secret}"
+        result = await self._probe(endpoint, kind, headers)
+        next_check = result.tested_at + timedelta(seconds=300 + random.randint(-30, 30))
+        async with self._uow:
+            row = await self._uow.integrations.get(id, for_update=True)
+            if row is None:
+                raise ConnectorNotFoundError
+            previous = row.status
+            row.status = result.status
+            row.last_tested_at = result.tested_at
+            row.next_check_at = next_check
+            self._uow.checks.add(
+                HealthCheck(
+                    integration_id=id,
+                    checked_at=result.tested_at,
+                    status=result.status,
+                    latency_ms=result.latency_ms,
+                    message=result.message,
+                    next_check_at=next_check,
+                )
+            )
+            if previous != result.status:
+                event = MessageV1.event(
+                    "integration.health_changed",
+                    "integrations",
+                    {
+                        "integration_id": str(id),
+                        "status": result.status,
+                        "previous_status": previous,
+                        "message": result.message,
+                    },
+                    project_id=row.project_id,
+                    aggregate_type="integration",
+                    aggregate_id=id,
+                    lifecycle_version=lifecycle_version,
+                    actor=Actor(kind="user", id=str(actor_id)) if actor_id else None,
+                )
+                await self._uow.add_message(event, Destination.event("integrations", event.type))
+            await self._uow.commit()
+        return result
+
+    async def _probe(self, endpoint: str, kind: str, headers: dict[str, str]) -> CheckResult:
+        started = time.monotonic()
+        try:
+            await resolve_public_url(endpoint)
+            path = {"prometheus": "/-/healthy", "loki": "/ready", "tempo": "/ready"}.get(kind, "")
+            response = await self._http.get(
+                endpoint + path, headers=headers, follow_redirects=False, timeout=5.0
+            )
+            connected = 200 <= response.status_code < 300
+        except httpx.HTTPError, ValueError, OSError:
+            connected = False
+        tested_at = datetime.now(UTC)
+        return CheckResult(
+            status="connected" if connected else "disconnected",
+            latency_ms=int((time.monotonic() - started) * 1000),
+            message="Upstream responded" if connected else "Upstream unavailable",
+            tested_at=tested_at,
+        )

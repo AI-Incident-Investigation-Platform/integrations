@@ -1,0 +1,19 @@
+[service]
+port = 8007
+
+[auth]
+client_id = "integrations"
+client_secret = "выдаёт make client name=integrations в auth"
+
+[credentials]
+# ключ шифрования кредов коннекторов (AES-256, base64) и его версия;
+# сменить можно только вместе с перезашифровкой существующих кредов
+key_id = "v1"
+key = "base64-ключ, 32 байта после декодирования"
+
+[database]
+postgres_host = "postgres"
+postgres_port = 5432
+postgres_db = "integrations"
+postgres_username = "integrations"
+postgres_password = "change-me"

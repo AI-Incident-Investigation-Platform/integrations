@@ -76,3 +76,9 @@ def parse_trace(
         if len(edges) >= 500:
             break
     return spans, list(edges.values())
+
+
+def normalize_trace_id(value: str) -> str | None:
+    if 1 <= len(value) <= 32 and all(ch in "0123456789abcdef" for ch in value):
+        return value.zfill(32)
+    return None

@@ -12,6 +12,8 @@ import httpcore
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from src.core.config.config import Credentials
+
 
 class PublicNetworkBackend(httpcore.AsyncNetworkBackend):
     def __init__(self, backend: httpcore.AsyncNetworkBackend | None = None) -> None:
@@ -62,10 +64,8 @@ class CredentialCipher:
         self.active_key_id = active_key_id
 
     @classmethod
-    def from_environment(cls) -> CredentialCipher:
-        key_id = os.environ["CREDENTIAL_KEY_ID"]
-        key = base64.b64decode(os.environ["CREDENTIAL_KEY"])
-        return cls({key_id: key}, key_id)
+    def from_config(cls, credentials: Credentials) -> CredentialCipher:
+        return cls({credentials.key_id: base64.b64decode(credentials.key)}, credentials.key_id)
 
     def encrypt(self, owner_id: UUID, secret: str) -> tuple[str, bytes]:
         nonce = os.urandom(12)

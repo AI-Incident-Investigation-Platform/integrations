@@ -1,68 +1,96 @@
-from aiip_kit.errors import (
-    DependencyUnavailableError,
-    NotAuthenticatedError,
-    PermissionDeniedError,
-    ProjectNotFoundError,
-)
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+import asyncio
+import gc
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 
-from src.api.explorer import Explorer
-from src.api.router import Authenticate, build_router
-from src.api.service import IntegrationService, NotFound
-from src.core.observability import setup_http_observability
+import aio_pika
+import uvicorn
+from aiip_kit.outbox.relay import OutboxRelay
+from dishka import AsyncContainer, make_async_container
+from dishka.integrations.fastapi import setup_dishka
+from fastapi import FastAPI
+from opentelemetry.sdk.trace import TracerProvider
+
+from src.api import router
+from src.api.exc.handler import register_error_handlers
+from src.api.health.router import router as health_router
+from src.core.config import cfg
+from src.core.di.connectors import ConnectorsProvider
+from src.core.di.database import DatabaseProvider
+from src.core.di.messaging import MessagingProvider
+from src.core.di.security import SecurityProvider
+from src.core.observability import setup_http_observability, setup_logging, setup_tracing
+from src.security import CredentialCipher
+from src.worker.checks import run_checks
+from src.worker.cleanup import start_cleanup_consumer
+from src.worker.topology import run_topology
 
 
-def error(request: Request, code: str, status: int, **details: str) -> JSONResponse:
-    request_id = getattr(request.state, "request_id", None)
-    headers = {"X-Request-ID": request_id} if request_id else {}
-    return JSONResponse(
-        {"error": {"code": code, "request_id": request_id, **details}},
-        status_code=status,
-        headers=headers,
-    )
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
+    container: AsyncContainer = app.state.dishka_container
+    stop = asyncio.Event()
+    async with AsyncExitStack() as cleanup:
+        tracer: TracerProvider | None = app.state.tracer
+        if tracer is not None:
+            cleanup.callback(tracer.shutdown)
+        cleanup.push_async_callback(container.close)
+        cfg.check_required()
+        await container.get(CredentialCipher)
+        relay = await container.get(OutboxRelay)
+
+        connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
+        cleanup.push_async_callback(connection.close)
+        channel = await connection.channel(publisher_confirms=True)
+        await start_cleanup_consumer(channel, container)
+
+        gc.collect()
+        gc.freeze()
+        tasks = (
+            asyncio.create_task(relay.run(stop), name="outbox"),
+            asyncio.create_task(run_checks(container, stop), name="checks"),
+            asyncio.create_task(run_topology(container, stop), name="topology"),
+        )
+        try:
+            yield
+        finally:
+            stop.set()
+            _, pending = await asyncio.wait(tasks, timeout=5)
+            for task in pending:
+                task.cancel()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for task, result in zip(tasks, results, strict=True):
+                if task in pending and isinstance(result, asyncio.CancelledError):
+                    continue
+                if isinstance(result, BaseException):
+                    raise result
 
 
-def create_app(
-    service: IntegrationService,
-    explorer: Explorer,
-    authenticate: Authenticate,
-    *,
-    allowed_origins: frozenset[str] = frozenset(),
-) -> FastAPI:
-    app = FastAPI(title="AIIP integrations")
-    app.include_router(build_router(service, explorer, authenticate, allowed_origins))
+def create_app(container: AsyncContainer | None = None) -> FastAPI:
+    app = FastAPI(title="AIIP integrations", lifespan=lifespan)
+    app.include_router(router)
+    app.include_router(health_router)
+    register_error_handlers(app)
     setup_http_observability(app)
 
-    @app.exception_handler(NotFound)
-    @app.exception_handler(ProjectNotFoundError)
-    async def missing(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "not_found", 404)
-
-    @app.exception_handler(NotAuthenticatedError)
-    async def unauthorized(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "unauthenticated", 401)
-
-    @app.exception_handler(PermissionDeniedError)
-    async def forbidden(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "permission_denied", 403)
-
-    @app.exception_handler(DependencyUnavailableError)
-    async def unavailable(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "dependency_unavailable", 503)
-
-    @app.exception_handler(ValueError)
-    @app.exception_handler(RequestValidationError)
-    async def invalid(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "invalid_request", 422, message="Некорректный запрос")
-
-    @app.exception_handler(Exception)
-    async def internal(request: Request, exc: Exception) -> JSONResponse:
-        return error(request, "internal_error", 500)
-
-    @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
-
+    app.state.tracer = None
+    if container is None:
+        tracer = setup_tracing(app, cfg.tracing.otlp_endpoint)
+        app.state.tracer = tracer
+        container = make_async_container(
+            DatabaseProvider(),
+            SecurityProvider(),
+            ConnectorsProvider(),
+            MessagingProvider(),
+            context={TracerProvider: tracer},
+        )
+    setup_dishka(container, app)
     return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    uvicorn.run(app, lifespan="on", host=cfg.service.bind_host, port=cfg.service.port, workers=1)

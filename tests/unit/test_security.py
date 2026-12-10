@@ -5,8 +5,8 @@ from uuid import uuid7
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from src.api.explorer import bounded_window, logql, promql
-from src.api.service import public_config
+from src.api.integrations.service import public_config
+from src.api.telemetry.service import bounded_window, logql, promql
 from src.security import CredentialCipher, PublicNetworkBackend, validate_url
 
 

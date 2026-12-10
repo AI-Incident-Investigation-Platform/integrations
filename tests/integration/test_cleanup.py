@@ -1,20 +1,22 @@
 import asyncio
 import os
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from uuid import uuid7
 
 import aio_pika
 import pytest
 from aiip_kit.messaging.amqp import to_amqp
-from aiip_kit.messaging.consumer import Binding, Consumer, QueueSpec
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import events_exchange
+from dishka import Provider, Scope, make_async_container, provide
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.core.db.models import Credential, HealthCheck, Integration, Repository, outbox
-from src.worker.cleanup import CleanupWorker
+from src.core.db.uow import UnitOfWork
+from src.worker.cleanup import CleanupWorker, start_cleanup_consumer
 
 
 @pytest.mark.asyncio
@@ -76,9 +78,10 @@ async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
             project_id=project_id,
             lifecycle_version=1,
         )
-        worker = CleanupWorker(sessions)
-        await worker.handle(message, 1)
-        await worker.handle(message, 2)
+        async with sessions() as session:
+            worker = CleanupWorker(UnitOfWork(session))
+            await worker.handle(message)
+            await worker.handle(message)
         async with sessions() as session:
             assert await session.get(Integration, connector_id) is None
             assert await session.get(Repository, repository_id) is None
@@ -111,17 +114,21 @@ async def test_project_deletion_arrives_from_rabbitmq() -> None:
         pytest.skip("Requires isolated PostgreSQL and RabbitMQ")
     engine = create_async_engine(database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    class TestProvider(Provider):
+        uow = provide(UnitOfWork, scope=Scope.REQUEST)
+        worker = provide(CleanupWorker, scope=Scope.REQUEST)
+
+        @provide(scope=Scope.REQUEST)
+        async def session(self) -> AsyncIterator[AsyncSession]:
+            async with sessions() as session:
+                yield session
+
+    container = make_async_container(TestProvider())
     connection = await aio_pika.connect_robust(rabbit_url)
     try:
         channel = await connection.channel(publisher_confirms=True)
-        await Consumer(
-            channel,
-            QueueSpec(
-                "integrations.projects-events",
-                [Binding(events_exchange("projects"), "topic", "project.deleting")],
-            ),
-            CleanupWorker(sessions).handle,
-        ).start()
+        await start_cleanup_consumer(channel, container)
         project_id = uuid7()
         event = MessageV1.event(
             "project.deleting",
@@ -155,4 +162,5 @@ async def test_project_deletion_arrives_from_rabbitmq() -> None:
             pytest.fail("RabbitMQ event did not produce cleanup acknowledgement")
     finally:
         await connection.close()
+        await container.close()
         await engine.dispose()

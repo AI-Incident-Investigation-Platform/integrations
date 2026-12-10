@@ -3,28 +3,27 @@
 import asyncio
 import base64
 import binascii
-import contextlib
 import hashlib
 import json
-import logging
 import math
 from datetime import UTC, datetime, timedelta
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
-import httpx
 from aiip_kit.access.checker import AccessChecker
 from aiip_kit.access.model import Principal
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
-from aiip_kit.outbox.writer import OutboxWriter
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from src.api.schemas import LogSearchRequest, MetricQueryRequest
-from src.api.service import NotFound
-from src.api.topology import TraceScopeError, observation, parse_trace
-from src.core.db.models import Credential, Integration, inbox, outbox
+from src.api.exc.integrations import NotFound
+from src.api.telemetry.dto import LogSearch, MetricQuery
+from src.core.db.uow import UnitOfWork
+from src.core.telemetry.client import TelemetryClient
+from src.core.telemetry.topology import (
+    TraceScopeError,
+    normalize_trace_id,
+    observation,
+    parse_trace,
+)
 from src.security import CredentialCipher, resolve_public_url
 
 TEMPLATES = {
@@ -39,7 +38,6 @@ TEMPLATES = {
     "pod_restarts": 'sum(kube_pod_container_status_restarts_total{service_id=~"{services}"})',
     "service_up": 'max(up{service_id=~"{services}"})',
 }
-log = logging.getLogger(__name__)
 
 
 def bounded_window(start: datetime, end: datetime) -> None:
@@ -88,136 +86,27 @@ def decode_cursor(cursor: str, kind: str, scope: str) -> object:
     return position
 
 
-def normalize_trace_id(value: str) -> str | None:
-    if 1 <= len(value) <= 32 and all(ch in "0123456789abcdef" for ch in value):
-        return value.zfill(32)
-    return None
-
-
-class Explorer:
+class TelemetryService:
     def __init__(
         self,
-        sessions: async_sessionmaker[AsyncSession],
+        uow: UnitOfWork,
         access: AccessChecker,
-        client: httpx.AsyncClient,
+        client: TelemetryClient,
         cipher: CredentialCipher,
     ) -> None:
-        self.sessions = sessions
+        self._uow = uow
         self.access = access
         self.client = client
         self.cipher = cipher
-        self.semaphore = asyncio.Semaphore(16)
-        self.writer = OutboxWriter(outbox)
-        self.scan_after: UUID | None = None
-
-    async def run_topology(self, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            try:
-                await self.scan_topology_once()
-            except Exception as exc:
-                log.warning("Topology scan failed: %s", type(exc).__name__)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=300)
-
-    async def scan_topology_once(self) -> None:
-        async with self.sessions() as session:
-            query = select(Integration).where(
-                Integration.type == "tempo",
-                Integration.status == "connected",
-                Integration.environment_id.is_not(None),
-            )
-            if self.scan_after is not None:
-                query = query.where(Integration.id > self.scan_after)
-            rows = (await session.scalars(query.order_by(Integration.id).limit(10))).all()
-            if not rows:
-                self.scan_after = None
-                return
-            self.scan_after = rows[-1].id
-            sources = []
-            for row in rows:
-                credential = await session.get(Credential, row.id)
-                headers = (
-                    {
-                        "Authorization": "Bearer "
-                        + self.cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
-                    }
-                    if credential
-                    else {}
-                )
-                sources.append(
-                    (row.id, row.project_id, row.environment_id, row.config_public["url"], headers)
-                )
-        now = datetime.now(UTC)
-        for integration_id, project_id, environment_id, url, headers in sources:
-            assert environment_id is not None
-            try:
-                endpoint = await resolve_public_url(url)
-                search = await self._get(
-                    endpoint + "/api/search",
-                    {
-                        "tags": f"project.id={project_id} environment.id={environment_id}",
-                        "start": int((now - timedelta(minutes=5)).timestamp()),
-                        "end": int(now.timestamp()),
-                        "limit": 10,
-                    },
-                    headers,
-                )
-                for trace in search.get("traces", [])[:10]:
-                    trace_id = normalize_trace_id(trace.get("traceID", ""))
-                    if trace_id is None:
-                        continue
-                    data = await self._get(endpoint + "/api/traces/" + trace_id, {}, headers)
-                    try:
-                        spans, edges = parse_trace(data, project_id, environment_id)
-                    except ValueError:
-                        continue
-                    if not edges:
-                        continue
-                    identity = f"{integration_id}:{trace_id}"
-                    async with self.sessions.begin() as session:
-                        inserted = await session.execute(
-                            insert(inbox)
-                            .values(
-                                handler="topology.scan",
-                                message_id=uuid5(NAMESPACE_URL, identity),
-                                payload_hash=hashlib.sha256(identity.encode()).hexdigest(),
-                            )
-                            .on_conflict_do_nothing()
-                            .returning(inbox.c.message_id)
-                        )
-                        if inserted.first() is None:
-                            continue
-                        event = MessageV1.event(
-                            "topology.observed",
-                            "integrations",
-                            observation(spans, edges),
-                            project_id=project_id,
-                            aggregate_type="integration",
-                            aggregate_id=integration_id,
-                        )
-                        await self.writer.add(
-                            session, event, Destination.event("integrations", "topology.observed")
-                        )
-            except (httpx.HTTPError, ValueError, OSError) as exc:
-                log.warning("Tempo topology source failed: %s", type(exc).__name__)
 
     async def _endpoint(
         self, project_id: UUID, environment_id: UUID, kind: str
     ) -> tuple[str, dict[str, str]]:
-        async with self.sessions() as session:
-            row = await session.scalar(
-                select(Integration)
-                .where(
-                    Integration.project_id == project_id,
-                    Integration.environment_id == environment_id,
-                    Integration.type == kind,
-                    Integration.status == "connected",
-                )
-                .limit(1)
-            )
+        async with self._uow:
+            row = await self._uow.integrations.connected_source(project_id, environment_id, kind)
             if row is None:
                 raise ValueError("No connected telemetry source")
-            credential = await session.get(Credential, row.id)
+            credential = await self._uow.credentials.get(row.id)
             headers = (
                 {
                     "Authorization": "Bearer "
@@ -230,19 +119,24 @@ class Explorer:
         return await resolve_public_url(endpoint), headers
 
     async def _get(self, url: str, params: dict, headers: dict[str, str]) -> dict:
-        async with self.semaphore:
-            response = await self.client.get(
-                url, params=params, headers=headers, follow_redirects=False, timeout=5.0
-            )
-            response.raise_for_status()
-            if len(response.content) > 2_000_000:
-                raise ValueError("Upstream response is too large")
-            return response.json()
+        return await self.client.get(url, params, headers)
 
-    async def logs(self, user: Principal, body: LogSearchRequest) -> dict:
+    async def logs(self, user: Principal, body: LogSearch) -> dict:
         await self.access.require(user, body.project_id, "project.read")
         bounded_window(body.start, body.end)
-        scope = json.dumps(body.model_dump(mode="json", exclude={"cursor"}), sort_keys=True)
+        # Сохраняем представление запроса, на котором построены выданные курсоры.
+        scope = json.dumps(
+            {
+                "project_id": str(body.project_id),
+                "environment_id": str(body.environment_id),
+                "service_ids": [str(service_id) for service_id in body.service_ids],
+                "start": body.start.isoformat().replace("+00:00", "Z"),
+                "end": body.end.isoformat().replace("+00:00", "Z"),
+                "query": body.query,
+                "limit": body.limit,
+            },
+            sort_keys=True,
+        )
         boundary = int(body.end.timestamp() * 1e9)
         offset = 0
         if body.cursor:
@@ -326,7 +220,7 @@ class Explorer:
             next_cursor = encode_cursor("logs", scope, [last_stamp, consumed])
         return {"items": items, "next_cursor": next_cursor, "total_estimate": None}
 
-    async def metrics(self, user: Principal, body: MetricQueryRequest) -> dict:
+    async def metrics(self, user: Principal, body: MetricQuery) -> dict:
         await self.access.require(user, body.project_id, "project.read")
         bounded_window(body.start, body.end)
         if (body.end - body.start).total_seconds() / body.step_seconds > 2000:
@@ -479,10 +373,9 @@ class Explorer:
                 project_id=project_id,
                 lifecycle_version=grant.lifecycle_version,
             )
-            async with self.sessions.begin() as session:
-                await self.writer.add(
-                    session, event, Destination.event("integrations", "topology.observed")
-                )
+            async with self._uow:
+                await self._uow.add_message(event, Destination.event("integrations", event.type))
+                await self._uow.commit()
         started = min(span["started_at"] for span in spans)
         root = next((span for span in spans if span["parent_span_id"] is None), spans[0])
         return {

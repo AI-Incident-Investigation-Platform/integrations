@@ -1,11 +1,14 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid7
 
 import httpx
 import pytest
 
-from src.api.explorer import Explorer, normalize_trace_id
-from src.api.schemas import LogSearchRequest
+from src.api.telemetry.dto import LogSearch
+from src.api.telemetry.service import TelemetryService
+from src.core.telemetry.client import TelemetryClient
+from src.core.telemetry.topology import normalize_trace_id
 from src.security import CredentialCipher
 
 
@@ -14,11 +17,11 @@ class Access:
         return object()
 
 
-def explorer_with(client: httpx.AsyncClient) -> Explorer:
-    explorer = Explorer(
+def explorer_with(client: httpx.AsyncClient) -> TelemetryService:
+    explorer = TelemetryService(
         None,  # type: ignore[arg-type]
         Access(),  # type: ignore[arg-type]
-        client,
+        TelemetryClient(client),
         CredentialCipher({"v1": bytes(range(32))}, "v1"),
     )
 
@@ -68,21 +71,20 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         explorer = explorer_with(client)
-        body = LogSearchRequest.model_validate(
-            {
-                "project_id": project_id,
-                "environment_id": environment_id,
-                "service_ids": [service_id],
-                "from": end - timedelta(minutes=1),
-                "to": end,
-                "query": "error",
-                "limit": 2,
-            }
+        body = LogSearch(
+            project_id=project_id,
+            environment_id=environment_id,
+            service_ids=[service_id],
+            start=end - timedelta(minutes=1),
+            end=end,
+            query="error",
+            limit=2,
+            cursor=None,
         )
         first = await explorer.logs(None, body)  # type: ignore[arg-type]
         second = await explorer.logs(
             None,  # type: ignore[arg-type]
-            body.model_copy(update={"cursor": first["next_cursor"]}),
+            replace(body, cursor=first["next_cursor"]),
         )
     assert [item["message"] for item in first["items"]] == ["a", "b"]
     assert [item["message"] for item in second["items"]] == ["c", "d"]
@@ -92,7 +94,7 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
         with pytest.raises(ValueError, match="Cursor does not match"):
             await explorer.logs(
                 None,  # type: ignore[arg-type]
-                body.model_copy(update={"query": "other", "cursor": first["next_cursor"]}),
+                replace(body, query="other", cursor=first["next_cursor"]),
             )
 
 

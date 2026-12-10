@@ -8,9 +8,11 @@ import pytest
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.api.explorer import Explorer
-from src.api.schemas import LogSearchRequest
+from src.api.telemetry.dto import LogSearch
+from src.api.telemetry.service import TelemetryService
 from src.core.db.models import Credential, Integration
+from src.core.db.uow import UnitOfWork
+from src.core.telemetry.client import TelemetryClient
 from src.security import CredentialCipher
 
 
@@ -35,7 +37,7 @@ async def test_explorer_sends_encrypted_connector_credential(
     async def public_url(value: str) -> str:
         return value
 
-    monkeypatch.setattr("src.api.explorer.resolve_public_url", public_url)
+    monkeypatch.setattr("src.api.telemetry.service.resolve_public_url", public_url)
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer test-token"
@@ -55,20 +57,28 @@ async def test_explorer_sends_encrypted_connector_credential(
                 )
             )
             session.add(Credential(owner_id=connector_id, key_id=key_id, ciphertext=ciphertext))
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            explorer = Explorer(sessions, Access(), client, cipher)  # type: ignore[arg-type]
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+            sessions() as session,
+        ):
+            explorer = TelemetryService(
+                UnitOfWork(session),
+                Access(),  # type: ignore[arg-type]
+                TelemetryClient(client),
+                cipher,
+            )
             now = datetime.now(UTC)
             result = await explorer.logs(
                 None,  # type: ignore[arg-type]
-                LogSearchRequest.model_validate(
-                    {  # type: ignore[arg-type]
-                        "project_id": project_id,
-                        "environment_id": environment_id,
-                        "service_ids": [service_id],
-                        "from": now - timedelta(minutes=1),
-                        "to": now,
-                        "query": "error",
-                    }
+                LogSearch(
+                    project_id=project_id,
+                    environment_id=environment_id,
+                    service_ids=[service_id],
+                    start=now - timedelta(minutes=1),
+                    end=now,
+                    query="error",
+                    limit=100,
+                    cursor=None,
                 ),
             )
             assert result["items"] == []

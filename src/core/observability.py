@@ -12,7 +12,6 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
-from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -24,7 +23,6 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
-from sqlalchemy.ext.asyncio import AsyncEngine
 
 log = logging.getLogger(__name__)
 UNOBSERVED = {"/health", "/ready", "/metrics"}
@@ -114,7 +112,7 @@ def setup_http_observability(app: FastAPI) -> None:
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
 
-def setup_tracing(app: FastAPI, engine: AsyncEngine, endpoint: str | None) -> TracerProvider:
+def setup_tracing(app: FastAPI, endpoint: str | None) -> TracerProvider:
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "integrations"}))
     if endpoint:
         provider.add_span_processor(
@@ -126,7 +124,6 @@ def setup_tracing(app: FastAPI, engine: AsyncEngine, endpoint: str | None) -> Tr
         excluded_urls="/health,/ready,/metrics",
         exclude_spans=["receive", "send"],
     )
-    SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine, tracer_provider=provider)
     RedisInstrumentor().instrument(tracer_provider=provider)
     HTTPXClientInstrumentor().instrument(tracer_provider=provider)
     return provider

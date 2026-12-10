@@ -1,5 +1,4 @@
 from datetime import UTC, datetime, timedelta
-from typing import cast
 from uuid import uuid4
 
 import httpx
@@ -8,9 +7,9 @@ import pytest
 from aiip_kit.access.model import Principal
 from aiip_kit.errors import NotAuthenticatedError
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
+from dishka import Provider, Scope, make_async_container, provide
 
-from src.api.explorer import Explorer
-from src.api.service import IntegrationService
+from src.core.config import cfg
 from src.core.user_auth import JwtUserAuthenticator
 from src.main import create_app
 
@@ -53,17 +52,23 @@ async def test_accepts_shared_user_token_only_while_session_is_live() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.case(id="INT-024")
-async def test_cookie_auth_rejects_write_without_allowed_origin() -> None:
-    async def authenticate(authorization: str | None) -> Principal:
-        assert authorization == "Bearer test-token"
-        return Principal(user_id=uuid4(), session_id=uuid4())
+async def test_cookie_auth_rejects_write_without_allowed_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Authenticator(JwtUserAuthenticator):
+        def __init__(self) -> None:
+            pass
 
-    app = create_app(
-        cast(IntegrationService, None),
-        cast(Explorer, None),
-        authenticate,
-        allowed_origins=frozenset({"https://app.test"}),
-    )
+        async def authenticate(self, authorization: str | None) -> Principal:
+            assert authorization == "Bearer test-token"
+            return Principal(user_id=uuid4(), session_id=uuid4())
+
+    class TestProvider(Provider):
+        authenticator = provide(Authenticator, provides=JwtUserAuthenticator, scope=Scope.APP)
+
+    monkeypatch.setattr(cfg.service, "allowed_origins", frozenset({"https://app.test"}))
+    container = make_async_container(TestProvider())
+    app = create_app(container)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="https://api.test",
@@ -84,3 +89,4 @@ async def test_cookie_auth_rejects_write_without_allowed_origin() -> None:
         assert 'http_requests_total{method="POST",path="/api/v1/repositories",status="403"}' in (
             metrics.text
         )
+    await container.close()

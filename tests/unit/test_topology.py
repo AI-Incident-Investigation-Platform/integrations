@@ -2,7 +2,7 @@ from uuid import uuid7
 
 import pytest
 
-from src.api.topology import observation, parse_trace
+from src.core.telemetry.topology import observation, parse_trace
 
 
 @pytest.mark.case(id="INT-020")
