@@ -1,4 +1,6 @@
 [service]
+shutdown_timeout = 5
+access_http_timeout = 2
 port = 8007
 
 [auth]
@@ -12,8 +14,29 @@ key_id = "v1"
 key = "base64-ключ, 32 байта после декодирования"
 
 [database]
+pool_size = 3
+max_overflow = 0
+pool_timeout = 0.5
 postgres_host = "postgres"
 postgres_port = 5432
 postgres_db = "integrations"
 postgres_username = "integrations"
 postgres_password = "change-me"
+
+[connector_checks]
+http_timeout = 5.0
+max_connections = 8
+poll_interval = 30
+claim_seconds = 60
+batch_size = 20
+interval_seconds = 300
+history_days = 7
+
+[telemetry]
+http_timeout = 5.0
+max_connections = 16
+max_response_bytes = 2000000
+topology_poll_interval = 300
+topology_scan_minutes = 5
+topology_source_batch_size = 10
+topology_trace_limit = 10

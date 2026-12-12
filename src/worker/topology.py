@@ -11,6 +11,7 @@ from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from dishka import AsyncContainer
 
+from src.core.config import cfg
 from src.core.db.uow import UnitOfWork
 from src.core.telemetry.client import TelemetryClient
 from src.core.telemetry.topology import normalize_trace_id, observation, parse_trace
@@ -35,36 +36,39 @@ class TopologyCursor:
 
 class TopologyService:
     def __init__(self, uow: UnitOfWork, client: TelemetryClient, cipher: CredentialCipher) -> None:
-        self._uow = uow
+        self.uow = uow
         self._client = client
         self._cipher = cipher
 
     async def scan(self, cursor: TopologyCursor) -> None:
-        async with self._uow:
-            rows = await self._uow.integrations.topology_sources(cursor.after)
-            cursor.after = rows[-1].id if rows else None
-            sources = []
-            for row in rows:
-                assert row.environment_id is not None
-                credential = await self._uow.credentials.get(row.id)
-                headers = {}
-                if credential:
-                    secret = self._cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
-                    headers["Authorization"] = f"Bearer {secret}"
-                sources.append(
-                    _Source(
-                        row.id,
-                        row.project_id,
-                        row.environment_id,
-                        row.config_public["url"],
-                        headers,
-                    )
+        rows = await self.uow.integrations.topology_sources(
+            cursor.after, cfg.telemetry.topology_source_batch_size
+        )
+        cursor.after = rows[-1].id if rows else None
+        sources = []
+        for row in rows:
+            assert row.environment_id is not None
+            credential = await self.uow.credentials.get(row.id)
+            headers = {}
+            if credential:
+                secret = self._cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
+                headers["Authorization"] = f"Bearer {secret}"
+            sources.append(
+                _Source(
+                    row.id,
+                    row.project_id,
+                    row.environment_id,
+                    row.config_public["url"],
+                    headers,
                 )
+            )
+        await self.uow.rollback()
         now = datetime.now(UTC)
         for source in sources:
             try:
                 await self._scan_source(source, now)
             except (httpx.HTTPError, ValueError, OSError) as exc:
+                await self.uow.rollback()
                 log.warning("Tempo topology source failed: %s", type(exc).__name__)
 
     async def _scan_source(self, source: _Source, now: datetime) -> None:
@@ -73,9 +77,11 @@ class TopologyService:
             endpoint + "/api/search",
             {
                 "tags": f"project.id={source.project_id} environment.id={source.environment_id}",
-                "start": int((now - timedelta(minutes=5)).timestamp()),
+                "start": int(
+                    (now - timedelta(minutes=cfg.telemetry.topology_scan_minutes)).timestamp()
+                ),
                 "end": int(now.timestamp()),
-                "limit": 10,
+                "limit": cfg.telemetry.topology_trace_limit,
             },
             source.headers,
         )
@@ -91,22 +97,22 @@ class TopologyService:
             if not edges:
                 continue
             identity = f"{source.id}:{trace_id}"
-            async with self._uow:
-                claimed = await self._uow.claim_topology_trace(
-                    uuid5(NAMESPACE_URL, identity), hashlib.sha256(identity.encode()).hexdigest()
-                )
-                if not claimed:
-                    continue
-                event = MessageV1.event(
-                    "topology.observed",
-                    "integrations",
-                    observation(spans, edges),
-                    project_id=source.project_id,
-                    aggregate_type="integration",
-                    aggregate_id=source.id,
-                )
-                await self._uow.add_message(event, Destination.event("integrations", event.type))
-                await self._uow.commit()
+            claimed = await self.uow.claim_topology_trace(
+                uuid5(NAMESPACE_URL, identity), hashlib.sha256(identity.encode()).hexdigest()
+            )
+            if not claimed:
+                await self.uow.rollback()
+                continue
+            event = MessageV1.event(
+                "topology.observed",
+                "integrations",
+                observation(spans, edges),
+                project_id=source.project_id,
+                aggregate_type="integration",
+                aggregate_id=source.id,
+            )
+            await self.uow.add_message(event, Destination.event("integrations", event.type))
+            await self.uow.commit()
 
 
 async def run_topology(container: AsyncContainer, stop: asyncio.Event) -> None:
@@ -119,4 +125,4 @@ async def run_topology(container: AsyncContainer, stop: asyncio.Event) -> None:
         except Exception as exc:
             log.warning("Topology scan failed: %s", type(exc).__name__)
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=300)
+            await asyncio.wait_for(stop.wait(), timeout=cfg.telemetry.topology_poll_interval)

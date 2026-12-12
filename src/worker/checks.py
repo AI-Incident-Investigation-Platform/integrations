@@ -5,27 +5,26 @@ from uuid import UUID
 
 from dishka import AsyncContainer
 
+from src.core.config import cfg
 from src.core.connectors.health import ConnectorHealthService
 from src.core.db.uow import UnitOfWork
 
 
 class CheckScheduleService:
     def __init__(self, uow: UnitOfWork) -> None:
-        self._uow = uow
+        self.uow = uow
 
     async def claim_due(self, now: datetime) -> list[UUID]:
-        async with self._uow:
-            rows = await self._uow.integrations.due(now)
-            ids = [row.id for row in rows]
-            for row in rows:
-                row.next_check_at = now + timedelta(minutes=1)
-            await self._uow.commit()
+        rows = await self.uow.integrations.due(now, cfg.connector_checks.batch_size)
+        ids = [row.id for row in rows]
+        for row in rows:
+            row.next_check_at = now + timedelta(seconds=cfg.connector_checks.claim_seconds)
+        await self.uow.commit()
         return ids
 
     async def prune_history(self, now: datetime) -> None:
-        async with self._uow:
-            await self._uow.checks.delete_before(now - timedelta(days=7))
-            await self._uow.commit()
+        await self.uow.checks.delete_before(now - timedelta(days=cfg.connector_checks.history_days))
+        await self.uow.commit()
 
 
 async def run_checks(container: AsyncContainer, stop: asyncio.Event) -> None:
@@ -42,4 +41,4 @@ async def run_checks(container: AsyncContainer, stop: asyncio.Event) -> None:
                         await health.check(id)
             await schedule.prune_history(now)
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=30)
+            await asyncio.wait_for(stop.wait(), timeout=cfg.connector_checks.poll_interval)

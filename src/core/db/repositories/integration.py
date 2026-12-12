@@ -27,12 +27,12 @@ class IntegrationRepository(BaseRepository[Integration]):
             query = query.where(self.model.id > after)
         return (await self._session.scalars(query.order_by(self.model.id).limit(101))).all()
 
-    async def due(self, now: datetime) -> Sequence[Integration]:
+    async def due(self, now: datetime, limit: int) -> Sequence[Integration]:
         query = (
             select(self.model)
             .where(self.model.next_check_at <= now)
             .with_for_update(skip_locked=True)
-            .limit(20)
+            .limit(limit)
         )
         return (await self._session.scalars(query)).all()
 
@@ -50,7 +50,7 @@ class IntegrationRepository(BaseRepository[Integration]):
             .limit(1)
         )
 
-    async def topology_sources(self, after: UUID | None) -> Sequence[Integration]:
+    async def topology_sources(self, after: UUID | None, limit: int) -> Sequence[Integration]:
         query = select(self.model).where(
             self.model.type == "tempo",
             self.model.status == "connected",
@@ -58,7 +58,7 @@ class IntegrationRepository(BaseRepository[Integration]):
         )
         if after is not None:
             query = query.where(self.model.id > after)
-        return (await self._session.scalars(query.order_by(self.model.id).limit(10))).all()
+        return (await self._session.scalars(query.order_by(self.model.id).limit(limit))).all()
 
     async def delete_project(self, project_id: UUID) -> None:
         await self._session.execute(delete(self.model).where(self.model.project_id == project_id))

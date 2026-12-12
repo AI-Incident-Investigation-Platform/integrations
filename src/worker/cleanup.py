@@ -9,7 +9,7 @@ from src.core.db.uow import UnitOfWork
 
 class CleanupWorker:
     def __init__(self, uow: UnitOfWork) -> None:
-        self._uow = uow
+        self.uow = uow
 
     async def handle(self, message: MessageV1) -> None:
         if message.type != "project.deleting" or message.project_id is None:
@@ -17,27 +17,26 @@ class CleanupWorker:
         if message.lifecycle_version is None:
             raise ValueError("Project lifecycle version is required")
         project_id = message.project_id
-        async with self._uow:
-            if not await self._uow.accept_message("project.deleting", message):
-                return
-            await self._uow.credentials.delete_project(project_id)
-            await self._uow.integrations.delete_project(project_id)
-            await self._uow.repositories.delete_project(project_id)
-            await self._uow.audit.delete_project(project_id)
-            await self._uow.delete_project_messages(project_id)
-            done = message.caused(
-                "cleanup.completed",
-                "integrations",
-                {
-                    "project_id": str(project_id),
-                    "lifecycle_version": message.lifecycle_version,
-                    "participant": "integrations",
-                },
-                kind="command",
-                actor=Actor(kind="service", id="integrations"),
-            )
-            await self._uow.add_message(done, Destination.command("projects", "cleanup.completed"))
-            await self._uow.commit()
+        if not await self.uow.accept_message("project.deleting", message):
+            return
+        await self.uow.credentials.delete_project(project_id)
+        await self.uow.integrations.delete_project(project_id)
+        await self.uow.repositories.delete_project(project_id)
+        await self.uow.audit.delete_project(project_id)
+        await self.uow.delete_project_messages(project_id)
+        done = message.caused(
+            "cleanup.completed",
+            "integrations",
+            {
+                "project_id": str(project_id),
+                "lifecycle_version": message.lifecycle_version,
+                "participant": "integrations",
+            },
+            kind="command",
+            actor=Actor(kind="service", id="integrations"),
+        )
+        await self.uow.add_message(done, Destination.command("projects", "cleanup.completed"))
+        await self.uow.commit()
 
 
 async def start_cleanup_consumer(channel: AbstractChannel, container: AsyncContainer) -> None:

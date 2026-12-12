@@ -1,7 +1,7 @@
 from pathlib import Path
 from urllib.parse import quote
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -23,6 +23,8 @@ class Service(BaseModel):
     # тег образа, его подставляет сборка; на хосте — dev
     version: str = "dev"
     port: int = 8007
+    shutdown_timeout: float = Field(default=5, gt=0)
+    access_http_timeout: float = Field(default=2, gt=0)
     bind_host: str = "0.0.0.0"
     allowed_origins: frozenset[str] = frozenset({"http://localhost", "https://localhost"})
 
@@ -33,6 +35,9 @@ class Database(BaseModel):
     postgres_db: str = "integrations"
     postgres_username: str = ""
     postgres_password: str = ""
+    pool_size: int = 3
+    max_overflow: int = 0
+    pool_timeout: float = 0.5
 
     @property
     def async_database_url(self) -> str:
@@ -75,6 +80,26 @@ class Credentials(BaseModel):
     key: str = ""
 
 
+class ConnectorChecks(BaseModel):
+    http_timeout: float = Field(default=5.0, gt=0)
+    max_connections: int = Field(default=8, ge=1)
+    poll_interval: float = Field(default=30, gt=0)
+    claim_seconds: int = Field(default=60, ge=1)
+    batch_size: int = Field(default=20, ge=1)
+    interval_seconds: int = Field(default=300, ge=31)
+    history_days: int = Field(default=7, ge=1)
+
+
+class Telemetry(BaseModel):
+    http_timeout: float = Field(default=5.0, gt=0)
+    max_connections: int = Field(default=16, ge=1)
+    max_response_bytes: int = Field(default=2_000_000, ge=1)
+    topology_poll_interval: float = Field(default=300, gt=0)
+    topology_scan_minutes: int = Field(default=5, ge=1)
+    topology_source_batch_size: int = Field(default=10, ge=1)
+    topology_trace_limit: int = Field(default=10, ge=1)
+
+
 class Tracing(BaseModel):
     otlp_endpoint: str | None = None
 
@@ -93,6 +118,8 @@ class Config(BaseSettings):
     auth: Auth = Auth()
     projects: Projects = Projects()
     credentials: Credentials = Credentials()
+    connector_checks: ConnectorChecks = ConnectorChecks()
+    telemetry: Telemetry = Telemetry()
     tracing: Tracing = Tracing()
 
     def check_required(self) -> None:

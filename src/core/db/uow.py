@@ -1,4 +1,3 @@
-from types import TracebackType
 from uuid import UUID
 
 from aiip_kit.messaging.message import MessageV1
@@ -28,23 +27,14 @@ class UnitOfWork:
         self._inbox = InboxGuard(inbox)
         self._outbox = OutboxWriter(outbox)
 
-    async def __aenter__(self) -> None:
-        pass
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        # Завершает транзакцию и освобождает соединение между этапами use-case.
-        await self._session.close()
-
     async def flush(self) -> None:
         await self._session.flush()
 
     async def commit(self) -> None:
         await self._session.commit()
+
+    async def rollback(self) -> None:
+        await self._session.rollback()
 
     async def accept_message(self, handler: str, message: MessageV1) -> bool:
         return await self._inbox.accept(self._session, handler, message)

@@ -1,12 +1,9 @@
 """Bounded telemetry queries. Incoming search text never becomes LogQL or PromQL syntax."""
 
 import asyncio
-import base64
-import binascii
-import hashlib
 import json
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID
 
 from aiip_kit.access.checker import AccessChecker
@@ -16,6 +13,7 @@ from aiip_kit.messaging.topology import Destination
 
 from src.api.exc.integrations import NotFound
 from src.api.telemetry.dto import LogSearch, MetricQuery
+from src.api.telemetry.utils import bounded_window, decode_cursor, encode_cursor
 from src.core.db.uow import UnitOfWork
 from src.core.telemetry.client import TelemetryClient
 from src.core.telemetry.topology import (
@@ -40,13 +38,6 @@ TEMPLATES = {
 }
 
 
-def bounded_window(start: datetime, end: datetime) -> None:
-    if start.tzinfo is None or end.tzinfo is None or start >= end:
-        raise ValueError("A valid timezone-aware interval is required")
-    if end - start > timedelta(hours=24) or end > datetime.now(UTC) + timedelta(minutes=1):
-        raise ValueError("Query interval exceeds 24 hours")
-
-
 def promql(query_id: str, service_ids: list[UUID]) -> str:
     if query_id not in TEMPLATES or not service_ids:
         raise ValueError("A known query and at least one service are required")
@@ -66,26 +57,6 @@ def logql(service_ids: list[UUID], text: str, project_id: UUID, environment_id: 
     return "{" + selector + "} |= " + json.dumps(text)
 
 
-def encode_cursor(kind: str, scope: str, position: object) -> str:
-    payload = json.dumps(
-        [kind, hashlib.sha256(scope.encode()).hexdigest(), position], separators=(",", ":")
-    )
-    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
-
-
-def decode_cursor(cursor: str, kind: str, scope: str) -> object:
-    if len(cursor) > 2000:
-        raise ValueError("Invalid cursor")
-    try:
-        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
-        name, digest, position = json.loads(raw)
-    except (binascii.Error, ValueError, UnicodeDecodeError, TypeError) as exc:
-        raise ValueError("Invalid cursor") from exc
-    if name != kind or digest != hashlib.sha256(scope.encode()).hexdigest():
-        raise ValueError("Cursor does not match query")
-    return position
-
-
 class TelemetryService:
     def __init__(
         self,
@@ -94,7 +65,7 @@ class TelemetryService:
         client: TelemetryClient,
         cipher: CredentialCipher,
     ) -> None:
-        self._uow = uow
+        self.uow = uow
         self.access = access
         self.client = client
         self.cipher = cipher
@@ -102,20 +73,20 @@ class TelemetryService:
     async def _endpoint(
         self, project_id: UUID, environment_id: UUID, kind: str
     ) -> tuple[str, dict[str, str]]:
-        async with self._uow:
-            row = await self._uow.integrations.connected_source(project_id, environment_id, kind)
-            if row is None:
-                raise ValueError("No connected telemetry source")
-            credential = await self._uow.credentials.get(row.id)
-            headers = (
-                {
-                    "Authorization": "Bearer "
-                    + self.cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
-                }
-                if credential
-                else {}
-            )
-            endpoint = row.config_public["url"]
+        row = await self.uow.integrations.connected_source(project_id, environment_id, kind)
+        if row is None:
+            raise ValueError("No connected telemetry source")
+        credential = await self.uow.credentials.get(row.id)
+        headers = (
+            {
+                "Authorization": "Bearer "
+                + self.cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
+            }
+            if credential
+            else {}
+        )
+        endpoint = row.config_public["url"]
+        await self.uow.rollback()
         return await resolve_public_url(endpoint), headers
 
     async def _get(self, url: str, params: dict, headers: dict[str, str]) -> dict:
@@ -373,9 +344,8 @@ class TelemetryService:
                 project_id=project_id,
                 lifecycle_version=grant.lifecycle_version,
             )
-            async with self._uow:
-                await self._uow.add_message(event, Destination.event("integrations", event.type))
-                await self._uow.commit()
+            await self.uow.add_message(event, Destination.event("integrations", event.type))
+            await self.uow.commit()
         started = min(span["started_at"] for span in spans)
         root = next((span for span in spans if span["parent_span_id"] is None), spans[0])
         return {

@@ -16,7 +16,7 @@ from src.security import CredentialCipher
 class SecurityProvider(Provider):
     @provide(scope=Scope.APP)
     async def http(self) -> AsyncIterator[httpx.AsyncClient]:
-        async with httpx.AsyncClient(timeout=2.0) as client:
+        async with httpx.AsyncClient(timeout=cfg.service.access_http_timeout) as client:
             yield client
 
     @provide(scope=Scope.APP)

@@ -21,7 +21,10 @@ class DatabaseProvider(Provider):
     @provide(scope=Scope.APP)
     async def engine(self, tracer: TracerProvider) -> AsyncIterator[AsyncEngine]:
         engine = create_async_engine(
-            cfg.database.async_database_url, pool_size=3, max_overflow=0, pool_timeout=0.5
+            cfg.database.async_database_url,
+            pool_size=cfg.database.pool_size,
+            max_overflow=cfg.database.max_overflow,
+            pool_timeout=cfg.database.pool_timeout,
         )
         try:
             SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine, tracer_provider=tracer)
