@@ -76,15 +76,11 @@ class TelemetryService:
         row = await self.uow.integrations.connected_source(project_id, environment_id, kind)
         if row is None:
             raise ValueError("No connected telemetry source")
-        credential = await self.uow.credentials.get(row.id)
-        headers = (
-            {
-                "Authorization": "Bearer "
-                + self.cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
-            }
-            if credential
-            else {}
-        )
+        headers = {}
+        if row.key_id is not None:
+            assert row.ciphertext is not None
+            secret = self.cipher.decrypt(row.id, row.key_id, row.ciphertext)
+            headers["Authorization"] = f"Bearer {secret}"
         endpoint = row.config_public["url"]
         await self.uow.rollback()
         return await resolve_public_url(endpoint), headers
@@ -108,6 +104,7 @@ class TelemetryService:
             },
             sort_keys=True,
         )
+        start_ns = int(body.start.timestamp() * 1e9)
         boundary = int(body.end.timestamp() * 1e9)
         offset = 0
         if body.cursor:
@@ -119,10 +116,7 @@ class TelemetryService:
             ):
                 raise ValueError("Invalid cursor")
             boundary, offset = position
-            if (
-                not int(body.start.timestamp() * 1e9) <= boundary < int(body.end.timestamp() * 1e9)
-                or not 0 <= offset < 1000
-            ):
+            if not start_ns <= boundary < int(body.end.timestamp() * 1e9) or not 0 <= offset < 1000:
                 raise ValueError("Invalid cursor")
             boundary += 1
         endpoint, headers = await self._endpoint(body.project_id, body.environment_id, "loki")
@@ -130,7 +124,7 @@ class TelemetryService:
             endpoint + "/loki/api/v1/query_range",
             {
                 "query": logql(body.service_ids, body.query, body.project_id, body.environment_id),
-                "start": int(body.start.timestamp() * 1e9),
+                "start": start_ns,
                 "end": boundary,
                 "limit": 1000,
                 "direction": "backward",
@@ -154,13 +148,13 @@ class TelemetryService:
                 or labels.get("environment_id") != str(body.environment_id)
             ):
                 continue
+            service = str(service_id)
+            label_key = json.dumps(labels, sort_keys=True)
             for stamp, message in stream.get("values", []):
                 nanos = int(stamp)
-                if int(body.start.timestamp() * 1e9) <= nanos < boundary:
-                    records.append((nanos, str(service_id), str(message), labels))
-        records.sort(
-            key=lambda item: (-item[0], item[1], item[2], json.dumps(item[3], sort_keys=True))
-        )
+                if start_ns <= nanos < boundary:
+                    records.append((nanos, service, str(message), label_key, labels))
+        records.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
         if body.cursor:
             records = [
                 record
@@ -180,7 +174,7 @@ class TelemetryService:
                 "level": labels.get("level", "unknown"),
                 "message": message[:10000],
             }
-            for stamp, service_id, message, labels in page
+            for stamp, service_id, message, _, labels in page
         ]
         next_cursor = None
         if len(records) > body.limit and page:

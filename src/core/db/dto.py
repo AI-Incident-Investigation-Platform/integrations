@@ -1,4 +1,4 @@
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Self
 from uuid import UUID
@@ -21,6 +21,16 @@ class Connector(BaseDTO):
     config_public: dict
     status: str
     last_tested_at: datetime | None
+
+
+@dataclass(frozen=True)
+class TelemetrySource(BaseDTO):
+    id: UUID
+    project_id: UUID
+    environment_id: UUID
+    config_public: dict
+    key_id: str | None
+    ciphertext: bytes | None = field(repr=False)
 
 
 @dataclass(frozen=True)

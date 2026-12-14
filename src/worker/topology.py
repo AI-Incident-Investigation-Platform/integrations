@@ -47,11 +47,10 @@ class TopologyService:
         cursor.after = rows[-1].id if rows else None
         sources = []
         for row in rows:
-            assert row.environment_id is not None
-            credential = await self.uow.credentials.get(row.id)
             headers = {}
-            if credential:
-                secret = self._cipher.decrypt(row.id, credential.key_id, credential.ciphertext)
+            if row.key_id is not None:
+                assert row.ciphertext is not None
+                secret = self._cipher.decrypt(row.id, row.key_id, row.ciphertext)
                 headers["Authorization"] = f"Bearer {secret}"
             sources.append(
                 _Source(

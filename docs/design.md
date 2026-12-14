@@ -11,6 +11,12 @@ responses carry the trace ID, and `OTLP_ENDPOINT` enables trace export.
 
 ## Decisions
 
+2026-12-14: Explorer and the Tempo scanner select connected sources and their
+encrypted credentials in one query. A left join by owner UUID keeps sources
+without credentials in the result. The scanner no longer queries each owner
+separately. Loki pagination computes the canonical label sort key once per
+stream; timestamp, service, message and labels still determine the order.
+
 2026-11-17: Connectors and repositories store only public settings in their main rows.
 Credentials are AES-256-GCM envelopes with the owner UUID as associated data and a key ID
 for rotation. Public response schemas omit the credential field.

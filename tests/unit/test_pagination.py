@@ -45,7 +45,7 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
     end = datetime.now(UTC).replace(microsecond=0)
     tied = int((end - timedelta(seconds=2)).timestamp() * 1e9)
     older = tied - 1_000_000_000
-    entries = [[str(tied), message] for message in ("a", "b", "c")]
+    entries = [[str(tied), message] for message in ("a", "b")]
     entries.append([str(older), "d"])
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -61,9 +61,19 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
                                 "project_id": str(project_id),
                                 "environment_id": str(environment_id),
                                 "service_id": str(service_id),
+                                "level": "warn",
                             },
                             "values": visible[: int(request.url.params["limit"])],
-                        }
+                        },
+                        {
+                            "stream": {
+                                "project_id": str(project_id),
+                                "environment_id": str(environment_id),
+                                "service_id": str(service_id),
+                                "level": "info",
+                            },
+                            "values": [[str(tied), "b"]],
+                        },
                     ]
                 }
             },
@@ -87,7 +97,9 @@ async def test_loki_cursor_keeps_same_timestamp_entries() -> None:
             replace(body, cursor=first["next_cursor"]),
         )
     assert [item["message"] for item in first["items"]] == ["a", "b"]
-    assert [item["message"] for item in second["items"]] == ["c", "d"]
+    assert [item["message"] for item in second["items"]] == ["b", "d"]
+    assert first["items"][-1]["level"] == "info"
+    assert second["items"][0]["level"] == "warn"
     assert second["next_cursor"] is None
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         explorer = explorer_with(client)
