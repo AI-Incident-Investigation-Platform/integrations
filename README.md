@@ -7,11 +7,19 @@ associated data and never returned from public endpoints.
 
 ## Local development
 
+Check out `../aiip-kit` alongside this repository. `make build` passes it
+to Docker as a named BuildKit context.
+
 Use Python 3.14 and `uv sync --locked`. Run `make config` to build `config.toml` from
 `config.toml.example` and the infra output, then configure the database, RabbitMQ, Dragonfly,
 the auth service client secret and a random 32-byte credential key in it. Run `make upgrade`,
 `make check`, `make test`, then `make run` — the host targets override cluster addresses
 with localhost values and do not touch config.toml.
+
+The service client needs `projects.acl.read` for audience `projects`. Environment and
+service references use the internal projects catalog API with the current user's
+token and `project.read`. Before deletion, projects checks local references with
+the user's `project.manage` permission; see [endpoints](docs/endpoints.md).
 
 Set `service.allowed_origins` to the browser origins for cookie-authenticated writes,
 and `tracing.otlp_endpoint` to the trace collector URL when exporting traces.
@@ -54,7 +62,7 @@ before the Job expires, and check pods with `kubectl --context k3d-aiip -n apps 
 
 See [requirements](docs/requirements.md), [endpoints](docs/endpoints.md), and
 [design](docs/design.md) for implemented behavior and outstanding stage 1 work.
-The MCP credential release contract and catalog validation endpoint need agreement with
-their owners. Trace detail requires project, environment, and service UUID attributes on
+The MCP credential release contract needs agreement with its owners.
+Trace detail requires project, environment, and service UUID attributes on
 every Tempo resource; observed cross-service parent links produce a bounded topology event
 on trace detail reads and scheduled scans.
