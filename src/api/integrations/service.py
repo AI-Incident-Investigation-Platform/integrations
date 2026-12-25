@@ -3,8 +3,6 @@ from uuid import UUID
 
 from aiip_kit.access.checker import AccessChecker
 from aiip_kit.access.model import Principal
-from aiip_kit.messaging.message import Actor, MessageV1
-from aiip_kit.messaging.topology import Destination
 
 from src.api.exc.integrations import NotFound
 from src.api.integrations.dto import CreateConnector, UpdateConnector
@@ -17,6 +15,8 @@ from src.core.db.models import (
     Integration,
 )
 from src.core.db.uow import UnitOfWork
+from src.core.projects.bindings import guard_bindings, guard_project
+from src.core.projects.client import ProjectsClient
 from src.security import CredentialCipher
 
 
@@ -27,31 +27,13 @@ class IntegrationService:
         access: AccessChecker,
         cipher: CredentialCipher,
         health: ConnectorHealthService,
+        projects: ProjectsClient,
     ) -> None:
         self.uow = uow
         self.access = access
         self.cipher = cipher
         self._health = health
-
-    async def _event(
-        self,
-        row: Integration,
-        kind: str,
-        data: dict,
-        principal: Principal | None,
-        lifecycle_version: int | None,
-    ) -> None:
-        event = MessageV1.event(
-            kind,
-            "integrations",
-            data,
-            project_id=row.project_id,
-            aggregate_type="integration",
-            aggregate_id=row.id,
-            lifecycle_version=lifecycle_version,
-            actor=Actor(kind="user", id=str(principal.user_id)) if principal else None,
-        )
-        await self.uow.add_message(event, Destination.event("integrations", kind))
+        self._projects = projects
 
     async def _get_project(self, id: UUID) -> UUID:
         project_id = await self.uow.integrations.project_id(id)
@@ -60,9 +42,19 @@ class IntegrationService:
         await self.uow.rollback()
         return project_id
 
-    async def create_integration(self, user: Principal, body: CreateConnector) -> Connector:
-        grant = await self.access.require(user, body.project_id, "integration.manage")
+    async def create_integration(
+        self, user: Principal, body: CreateConnector, authorization: str
+    ) -> Connector:
+        await self.access.require(user, body.project_id, "integration.manage")
         config = public_config(body.type, body.config)
+        await guard_bindings(
+            self.uow,
+            self._projects,
+            body.project_id,
+            "environment",
+            [body.environment_id] if body.environment_id is not None else [],
+            authorization,
+        )
         row = Integration(
             project_id=body.project_id,
             environment_id=body.environment_id,
@@ -79,13 +71,6 @@ class IntegrationService:
             self.uow.credentials.add(
                 Credential(owner_id=row.id, key_id=key_id, ciphertext=ciphertext)
             )
-        await self._event(
-            row,
-            "integration.changed",
-            {"integration_id": str(row.id), "type": row.type, "status": row.status},
-            user,
-            grant.lifecycle_version,
-        )
         self.uow.audit.add(
             AuditEvent(
                 project_id=row.project_id,
@@ -123,7 +108,8 @@ class IntegrationService:
         self, user: Principal, id: UUID, body: UpdateConnector
     ) -> Connector:
         project_id = await self._get_project(id)
-        grant = await self.access.require(user, project_id, "integration.manage")
+        await self.access.require(user, project_id, "integration.manage")
+        await guard_project(self.uow, project_id)
         changes = body.fields
         row = await self.uow.integrations.get(id, for_update=True)
         if row is None or row.project_id != project_id:
@@ -139,13 +125,6 @@ class IntegrationService:
                 self.uow.credentials.add(
                     Credential(owner_id=id, key_id=key_id, ciphertext=ciphertext)
                 )
-        await self._event(
-            row,
-            "integration.changed",
-            {"integration_id": str(id), "type": row.type, "status": row.status},
-            user,
-            grant.lifecycle_version,
-        )
         self.uow.audit.add(
             AuditEvent(
                 project_id=project_id,
@@ -163,16 +142,20 @@ class IntegrationService:
 
     async def delete_integration(self, user: Principal, id: UUID) -> None:
         project_id = await self._get_project(id)
-        grant = await self.access.require(user, project_id, "integration.manage")
+        await self.access.require(user, project_id, "integration.manage")
+        await guard_project(self.uow, project_id)
         row = await self.uow.integrations.get(id, for_update=True)
         if row is None or row.project_id != project_id:
             raise NotFound
-        await self._event(
-            row,
-            "integration.changed",
-            {"integration_id": str(id), "type": row.type, "status": "disconnected"},
-            user,
-            grant.lifecycle_version,
+        self.uow.audit.add(
+            AuditEvent(
+                project_id=project_id,
+                actor_id=user.user_id,
+                action="integration.deleted",
+                resource_type="integration",
+                resource_id=id,
+                data={},
+            )
         )
         await self.uow.credentials.delete_for_owner(id)
         await self.uow.integrations.delete(row)

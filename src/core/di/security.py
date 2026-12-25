@@ -9,6 +9,7 @@ from dishka import Provider, Scope, provide
 from redis.asyncio import Redis
 
 from src.core.config import cfg
+from src.core.projects.client import ProjectsClient
 from src.core.user_auth import JwtUserAuthenticator
 from src.security import CredentialCipher
 
@@ -28,6 +29,10 @@ class SecurityProvider(Provider):
     def authenticator(self, http: httpx.AsyncClient, redis: Redis) -> JwtUserAuthenticator:
         keys = JwksKeys(http, f"{cfg.auth.url.rstrip('/')}/.well-known/jwks.json")
         return JwtUserAuthenticator(keys, redis)
+
+    @provide(scope=Scope.APP)
+    def projects(self, http: httpx.AsyncClient) -> ProjectsClient:
+        return ProjectsClient(http, cfg.projects.url)
 
     @provide(scope=Scope.APP)
     def access(self, http: httpx.AsyncClient, redis: Redis) -> AccessChecker:

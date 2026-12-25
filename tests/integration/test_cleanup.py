@@ -6,6 +6,7 @@ from uuid import uuid7
 
 import aio_pika
 import pytest
+from aiip_kit.errors import DependencyUnavailableError
 from aiip_kit.messaging.amqp import to_amqp
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import events_exchange
@@ -14,8 +15,9 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from src.core.db.models import Credential, HealthCheck, Integration, Repository, outbox
+from src.core.db.models import AuditEvent, Credential, HealthCheck, Integration, Repository, outbox
 from src.core.db.uow import UnitOfWork
+from src.core.projects.bindings import guard_project
 from src.worker.cleanup import CleanupWorker, start_cleanup_consumer
 
 
@@ -32,8 +34,16 @@ async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
     now = datetime.now(UTC)
     try:
         async with sessions.begin() as session:
+            await guard_project(UnitOfWork(session), project_id)
             session.add_all(
                 [
+                    AuditEvent(
+                        project_id=project_id,
+                        action="integration.created",
+                        resource_type="integration",
+                        resource_id=connector_id,
+                        data={},
+                    ),
                     Integration(
                         id=connector_id,
                         project_id=project_id,
@@ -80,9 +90,20 @@ async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
         )
         async with sessions() as session:
             worker = CleanupWorker(UnitOfWork(session))
+            await worker.handle(
+                message.model_copy(update={"data": {**message.data, "participants": ["content"]}})
+            )
+            assert await session.get(Integration, connector_id) is not None
             await worker.handle(message)
             await worker.handle(message)
         async with sessions() as session:
+            uow = UnitOfWork(session)
+            with pytest.raises(DependencyUnavailableError):
+                await guard_project(uow, project_id)
+            assert not session.in_transaction()
+            await guard_project(uow, other_project)
+            audit = select(AuditEvent).where(AuditEvent.project_id == project_id)
+            assert await session.scalar(audit) is None
             assert await session.get(Integration, connector_id) is None
             assert await session.get(Repository, repository_id) is None
             assert await session.get(Credential, connector_id) is None

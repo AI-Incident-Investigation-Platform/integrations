@@ -4,6 +4,7 @@ from typing import NewType
 import httpx
 from dishka import Provider, Scope, provide
 
+from src.api.catalog.service import CatalogService
 from src.api.integrations.service import IntegrationService
 from src.api.repositories.service import RepositoryService
 from src.api.telemetry.service import TelemetryService
@@ -19,6 +20,7 @@ ProbeHTTP = NewType("ProbeHTTP", httpx.AsyncClient)
 
 
 class ConnectorsProvider(Provider):
+    catalog_service = provide(CatalogService, scope=Scope.REQUEST)
     integration_service = provide(IntegrationService, scope=Scope.REQUEST)
     repository_service = provide(RepositoryService, scope=Scope.REQUEST)
     telemetry_service = provide(TelemetryService, scope=Scope.REQUEST)

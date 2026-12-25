@@ -31,6 +31,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_logging()
     container: AsyncContainer = app.state.dishka_container
     stop = asyncio.Event()
+    checks = asyncio.Event()
+    topology = asyncio.Event()
     async with AsyncExitStack() as cleanup:
         tracer: TracerProvider | None = app.state.tracer
         if tracer is not None:
@@ -42,15 +44,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
         cleanup.push_async_callback(connection.close)
-        channel = await connection.channel(publisher_confirms=True)
+        channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
         await start_cleanup_consumer(channel, container)
 
         gc.collect()
         gc.freeze()
         tasks = (
-            asyncio.create_task(relay.run(stop), name="outbox"),
-            asyncio.create_task(run_checks(container, stop), name="checks"),
-            asyncio.create_task(run_topology(container, stop), name="topology"),
+            asyncio.create_task(
+                relay.run(
+                    stop,
+                    cfg.database.async_database_url,
+                    channels={"connector_checks": checks, "topology_source": topology},
+                ),
+                name="outbox",
+            ),
+            asyncio.create_task(run_checks(container, stop, checks), name="checks"),
+            asyncio.create_task(run_topology(container, stop, topology), name="topology"),
         )
         try:
             yield

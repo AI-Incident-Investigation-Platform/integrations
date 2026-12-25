@@ -26,7 +26,6 @@ postgres_password = "change-me"
 [connector_checks]
 http_timeout = 5.0
 max_connections = 8
-poll_interval = 30
 claim_seconds = 60
 batch_size = 20
 interval_seconds = 300

@@ -16,9 +16,13 @@ class CleanupWorker:
             raise ValueError("Unknown project event")
         if message.lifecycle_version is None:
             raise ValueError("Project lifecycle version is required")
+        participants = message.data.get("participants")
+        if isinstance(participants, list) and "integrations" not in participants:
+            return
         project_id = message.project_id
         if not await self.uow.accept_message("project.deleting", message):
             return
+        await self.uow.catalog_guards.advance(project_id, "project", project_id)
         await self.uow.credentials.delete_project(project_id)
         await self.uow.integrations.delete_project(project_id)
         await self.uow.repositories.delete_project(project_id)

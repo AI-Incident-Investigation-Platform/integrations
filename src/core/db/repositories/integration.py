@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, func, select
 
 from src.core.db.dto import TelemetrySource
 from src.core.db.models import Credential, Integration
@@ -11,6 +11,12 @@ from src.core.db.repositories.base import BaseRepository
 
 class IntegrationRepository(BaseRepository[Integration]):
     model = Integration
+
+    async def references_environment(self, project_id: UUID, environment_id: UUID) -> bool:
+        query = select(self.model.id).where(
+            self.model.project_id == project_id, self.model.environment_id == environment_id
+        )
+        return bool(await self._session.scalar(select(query.exists())))
 
     async def get(self, id: UUID, *, for_update: bool = False) -> Integration | None:
         return await self._session.get(self.model, id, with_for_update=for_update)
@@ -27,6 +33,9 @@ class IntegrationRepository(BaseRepository[Integration]):
         if after is not None:
             query = query.where(self.model.id > after)
         return (await self._session.scalars(query.order_by(self.model.id).limit(101))).all()
+
+    async def next_check(self) -> datetime | None:
+        return await self._session.scalar(select(func.min(self.model.next_check_at)))
 
     async def due(self, now: datetime, limit: int) -> Sequence[Integration]:
         query = (
