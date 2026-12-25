@@ -1,6 +1,48 @@
 [[scenario]]
+id = "INT-025"
+title = "После удаления сервиса каталог отклоняет весь список привязок"
+layer = "unit"
+domain = "projects"
+
+[[scenario]]
+id = "INT-026"
+title = "Проверка окружения идёт между фиксацией снимка и проверкой версии"
+layer = "unit"
+domain = "projects"
+
+[[scenario]]
+id = "INT-027"
+title = "Сбой каталога блокирует привязку, но не очистку списка"
+layer = "unit"
+domain = "projects"
+
+[[scenario]]
+id = "INT-029"
+title = "Чужие ссылки дают 422, сбой projects, устаревший снимок или удаление проекта дают 503 до записи"
+layer = "unit"
+domain = "projects"
+
+[[scenario]]
+id = "INT-030"
+title = "Проверка ссылок требует project.manage и меняет версию до поиска"
+layer = "unit"
+domain = "projects"
+
+[[scenario]]
+id = "INT-028"
+title = "Устаревшую привязку нельзя записать повторно, но можно убрать"
+layer = "integration"
+domain = "service"
+
+[[scenario]]
+id = "INT-031"
+title = "Обработчик удаления блокирует проект до поиска владельцев секретов"
+layer = "unit"
+domain = "cleanup"
+
+[[scenario]]
 id = "INT-001"
-title = "Удаление проекта убирает секреты и подтверждается один раз"
+title = "Удаление проекта убирает секреты и аудит, блокирует поздние записи и подтверждается один раз"
 layer = "integration"
 domain = "cleanup"
 

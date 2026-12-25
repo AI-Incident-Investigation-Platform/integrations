@@ -8,14 +8,23 @@ from src.api.repositories.dto import CreateRepository, UpdateRepository
 from src.core.db.dto import RepositoryRecord
 from src.core.db.models import Credential, Repository
 from src.core.db.uow import UnitOfWork
+from src.core.projects.bindings import guard_bindings, guard_project
+from src.core.projects.client import ProjectsClient
 from src.security import CredentialCipher
 
 
 class RepositoryService:
-    def __init__(self, uow: UnitOfWork, access: AccessChecker, cipher: CredentialCipher) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        access: AccessChecker,
+        cipher: CredentialCipher,
+        projects: ProjectsClient,
+    ) -> None:
         self.uow = uow
         self._access = access
         self._cipher = cipher
+        self._projects = projects
 
     async def _get_project(self, id: UUID) -> UUID:
         project_id = await self.uow.repositories.project_id(id)
@@ -24,8 +33,13 @@ class RepositoryService:
         await self.uow.rollback()
         return project_id
 
-    async def create_repository(self, user: Principal, body: CreateRepository) -> RepositoryRecord:
+    async def create_repository(
+        self, user: Principal, body: CreateRepository, authorization: str
+    ) -> RepositoryRecord:
         await self._access.require(user, body.project_id, "repository.manage")
+        await guard_bindings(
+            self.uow, self._projects, body.project_id, "service", body.service_ids, authorization
+        )
         row = Repository(
             project_id=body.project_id,
             provider=body.provider,
@@ -60,10 +74,14 @@ class RepositoryService:
         return RepositoryRecord.from_orm(row)
 
     async def patch_repository(
-        self, user: Principal, id: UUID, body: UpdateRepository
+        self, user: Principal, id: UUID, body: UpdateRepository, authorization: str
     ) -> RepositoryRecord:
         project_id = await self._get_project(id)
         await self._access.require(user, project_id, "repository.manage")
+        ids = body.service_ids if "service_ids" in body.fields else None
+        await guard_bindings(
+            self.uow, self._projects, project_id, "service", ids or [], authorization
+        )
         row = await self.uow.repositories.get(id, for_update=True)
         if row is None or row.project_id != project_id:
             raise NotFound
@@ -83,6 +101,7 @@ class RepositoryService:
     async def delete_repository(self, user: Principal, id: UUID) -> None:
         project_id = await self._get_project(id)
         await self._access.require(user, project_id, "repository.manage")
+        await guard_project(self.uow, project_id)
         row = await self.uow.repositories.get(id, for_update=True)
         if row is None or row.project_id != project_id:
             raise NotFound

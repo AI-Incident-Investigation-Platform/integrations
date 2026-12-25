@@ -24,6 +24,14 @@ for rotation. Public response schemas omit the credential field.
 2026-11-17: Health checks run outside database transactions, then write status, history and
 `integration.health_changed` to one transaction. Due work is claimed with `SKIP LOCKED` and
 rescheduled with jitter. Outbox relay publishes events to `integrations.events`.
+Since 2026-12-20 one dedicated connection per process listens on `outbox`
+instead of polling an empty queue. The relay checks pending rows after
+subscription, on notifications and at retry or lease deadlines.
+Since 2026-12-23 the same listener watches `connector_checks` and
+`topology_source`. Connector checks follow `next_check_at`, including
+claim recovery. History is pruned hourly. Tempo scans start when a connected
+source is available and stop when no sources remain. The scan interval
+still limits upstream traffic because Tempo does not push new traces.
 
 2026-11-17: Explorer uses a separate bounded HTTP pool, a 16-request semaphore, five-second
 timeout, two-megabyte response cap and no redirects. Loki filters are constructed from UUIDs
@@ -63,6 +71,8 @@ concurrent ingestion can still make a page incomplete. See
 
 2026-11-17: `project.deleting` is consumed from `integrations.projects-events`. Inbox deduplication,
 project-scoped deletion and the `cleanup.completed` outbox command share one transaction.
+Retries listing only other participants are acknowledged without touching the database.
+Events without a participant list still trigger cleanup.
 Integration and repository credentials are selected by owner UUID and deleted before their
 owners. Health history cascades with integrations. Prior project outbox rows are removed
 before writing the acknowledgement.
@@ -77,3 +87,38 @@ for TLS SNI and certificate verification. The deployment must also enforce egres
 defense in depth. Migration and connector/cleanup flows were tested with isolated
 PostgreSQL and RabbitMQ containers. Synthetic Loki logs and Tempo traces passed live cursor
 tests against isolated containers. No customer API or k3d verification has been performed.
+
+## Project references and connector events (2026-12-25)
+
+After ACL, take a read-only snapshot of `catalog_guards` for the project, kind and
+requested IDs, then commit. Outside the transaction, call projects once at
+`POST /internal/v1/projects/{project_id}/catalog/validate` with the user's Bearer
+token (including one extracted from a validated cookie request). In the write
+transaction, lock and compare the guards before changing any data. A changed guard
+aborts the write with 503. Keep the locks until the binding commits.
+
+Before deleting an object, projects calls `catalog/check-references`. After ACL,
+advance its guard, run a project-scoped SQL `EXISTS` and commit both steps together.
+A writer that already holds the lock finishes first, so the query sees its link.
+A concurrent validation with an older snapshot must retry. Projects must also
+coordinate validations that start after this check with its pending deletion.
+Deploy the validation endpoint before switching writers: a missing route also
+returns 404. Protection requires all writers and deleters to use this protocol.
+
+Remove legacy service links via PATCH. Delete and recreate a connector to change its
+environment; clearing it would widen scope. Whole-project deletion uses the cleanup consumer.
+
+After inbox acceptance, cleanup advances `(project_id, 'project', project_id)` in
+`catalog_guards` before selecting credential owners. The nonzero revision is a permanent
+tombstone. Writers compare this key against the zero UUID under lock after any external
+calls, before locking references or owners, and hold it through commit. This serializes
+writes within a project. Cleanup sees earlier commits, including credentials and audit
+rows. Later writes roll back even with a cached ACL grant or an empty reference list.
+Health results and both topology producers follow the same rule. Scheduling only updates
+existing connectors locked with `FOR UPDATE SKIP LOCKED`; cleanup deletes those rows.
+All writers and cleanup consumers must use this protocol. Previously completed deletions
+have no retroactive tombstone.
+
+Connector CRUD records local audit rows. `integration.changed` had no bindings and is
+no longer enqueued. `integration.health_changed` and `topology.observed` remain outbox
+events. The cleanup consumer uses confirms and raises on returned mandatory publications.

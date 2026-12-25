@@ -3,7 +3,7 @@ from uuid import UUID
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter
 
-from src.api.dependencies import User
+from src.api.dependencies import Authorization, User
 from src.api.integrations.dto import CreateConnector, UpdateConnector
 from src.api.integrations.schemas import (
     HealthCheckView,
@@ -39,9 +39,14 @@ async def integration_types(user: User) -> list[dict]:
 
 @router.post("/integrations", status_code=201)
 async def create_integration(
-    body: IntegrationWrite, user: User, service: FromDishka[IntegrationService]
+    body: IntegrationWrite,
+    user: User,
+    authorization: Authorization,
+    service: FromDishka[IntegrationService],
 ) -> IntegrationView:
-    result = await service.create_integration(user, CreateConnector(**body.model_dump()))
+    result = await service.create_integration(
+        user, CreateConnector(**body.model_dump()), authorization
+    )
     return IntegrationView.model_validate(result, from_attributes=True)
 
 

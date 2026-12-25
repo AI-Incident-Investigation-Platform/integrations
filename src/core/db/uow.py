@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from aiip_kit.catalog_guards import CatalogGuards
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.outbox.inbox import InboxGuard
@@ -8,7 +9,7 @@ from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.db.models import inbox, outbox
+from src.core.db.models import catalog_guards, inbox, outbox
 from src.core.db.repositories.audit_event import AuditEventRepository
 from src.core.db.repositories.credential import CredentialRepository
 from src.core.db.repositories.health_check import HealthCheckRepository
@@ -19,6 +20,7 @@ from src.core.db.repositories.repository import RepositoryRepository
 class UnitOfWork:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self.catalog_guards = CatalogGuards(session, catalog_guards)
         self.integrations = IntegrationRepository(session)
         self.repositories = RepositoryRepository(session)
         self.credentials = CredentialRepository(session)

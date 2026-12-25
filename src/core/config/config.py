@@ -83,7 +83,6 @@ class Credentials(BaseModel):
 class ConnectorChecks(BaseModel):
     http_timeout: float = Field(default=5.0, gt=0)
     max_connections: int = Field(default=8, ge=1)
-    poll_interval: float = Field(default=30, gt=0)
     claim_seconds: int = Field(default=60, ge=1)
     batch_size: int = Field(default=20, ge=1)
     interval_seconds: int = Field(default=300, ge=31)

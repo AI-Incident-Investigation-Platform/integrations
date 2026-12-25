@@ -10,6 +10,12 @@ from src.core.db.repositories.base import BaseRepository
 class RepositoryRepository(BaseRepository[Repository]):
     model = Repository
 
+    async def references_service(self, project_id: UUID, service_id: UUID) -> bool:
+        query = select(self.model.id).where(
+            self.model.project_id == project_id, self.model.service_ids.contains([str(service_id)])
+        )
+        return bool(await self._session.scalar(select(query.exists())))
+
     async def get(self, id: UUID, *, for_update: bool = False) -> Repository | None:
         return await self._session.get(self.model, id, with_for_update=for_update)
 

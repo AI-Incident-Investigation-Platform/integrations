@@ -12,6 +12,7 @@ from aiip_kit.messaging.topology import Destination
 from src.core.config import cfg
 from src.core.db.models import HealthCheck
 from src.core.db.uow import UnitOfWork
+from src.core.projects.bindings import guard_project
 from src.security import CredentialCipher, resolve_public_url
 
 
@@ -40,6 +41,7 @@ class ConnectorHealthService:
         credential = await self.uow.credentials.get(id)
         if row is None:
             raise ConnectorNotFoundError
+        project_id = row.project_id
         endpoint = row.config_public["url"]
         kind = row.type
         headers = {}
@@ -51,6 +53,7 @@ class ConnectorHealthService:
         next_check = result.tested_at + timedelta(
             seconds=cfg.connector_checks.interval_seconds + random.randint(-30, 30)
         )
+        await guard_project(self.uow, project_id)
         row = await self.uow.integrations.get(id, for_update=True)
         if row is None:
             raise ConnectorNotFoundError

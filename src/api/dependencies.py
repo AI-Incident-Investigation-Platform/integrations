@@ -1,7 +1,7 @@
 from typing import Annotated
 
 from aiip_kit.access.model import Principal
-from aiip_kit.errors import PermissionDeniedError
+from aiip_kit.errors import NotAuthenticatedError, PermissionDeniedError
 from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import Cookie, Depends, Header, Request
 
@@ -9,13 +9,11 @@ from src.core.config import cfg
 from src.core.user_auth import JwtUserAuthenticator
 
 
-@inject
-async def current_user(
+async def user_authorization(
     request: Request,
-    authenticator: FromDishka[JwtUserAuthenticator],
     authorization: Annotated[str | None, Header()] = None,
     access_token: Annotated[str | None, Cookie()] = None,
-) -> Principal:
+) -> str:
     if authorization is None and access_token:
         if (
             request.method in {"POST", "PUT", "PATCH", "DELETE"}
@@ -23,6 +21,18 @@ async def current_user(
         ):
             raise PermissionDeniedError("integrations.origin")
         authorization = f"Bearer {access_token}"
+    if not authorization:
+        raise NotAuthenticatedError
+    return authorization
+
+
+Authorization = Annotated[str, Depends(user_authorization)]
+
+
+@inject
+async def current_user(
+    authorization: Authorization, authenticator: FromDishka[JwtUserAuthenticator]
+) -> Principal:
     return await authenticator.authenticate(authorization)
 
 

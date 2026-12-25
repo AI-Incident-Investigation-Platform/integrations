@@ -15,6 +15,7 @@ from src.api.exc.integrations import NotFound
 from src.api.telemetry.dto import LogSearch, MetricQuery
 from src.api.telemetry.utils import bounded_window, decode_cursor, encode_cursor
 from src.core.db.uow import UnitOfWork
+from src.core.projects.bindings import guard_project
 from src.core.telemetry.client import TelemetryClient
 from src.core.telemetry.topology import (
     TraceScopeError,
@@ -331,6 +332,7 @@ class TelemetryService:
         except TraceScopeError as exc:
             raise NotFound from exc
         if edges:
+            await guard_project(self.uow, project_id)
             event = MessageV1.event(
                 "topology.observed",
                 "integrations",
