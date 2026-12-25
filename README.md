@@ -66,3 +66,8 @@ The MCP credential release contract needs agreement with its owners.
 Trace detail requires project, environment, and service UUID attributes on
 every Tempo resource; observed cross-service parent links produce a bounded topology event
 on trace detail reads and scheduled scans.
+
+## Версия сервиса
+
+Версия сервиса берётся из `[project].version` в `pyproject.toml` при запуске.
+Тег релиза — `v` и эта версия. Версия маршрутов `/api/v1` от неё не зависит.

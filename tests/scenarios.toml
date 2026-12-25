@@ -183,3 +183,9 @@ id = "INT-024"
 title = "Запись с access-cookie требует разрешённый Origin"
 layer = "unit"
 domain = "user_auth"
+
+[[scenario]]
+id = "RELEASE-001"
+title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
+layer = "unit"
+domain = "architecture"

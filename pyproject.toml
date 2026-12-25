@@ -1,6 +1,6 @@
 [project]
 name = "integrations"
-version = "1.1.0"
+version = "1.1.1"
 description = "AIIP external integrations and telemetry explorer"
 requires-python = ">=3.14"
 dependencies = [
