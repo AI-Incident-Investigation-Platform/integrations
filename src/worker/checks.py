@@ -29,15 +29,25 @@ class CheckScheduleService:
 
 
 async def run_checks(container: AsyncContainer, stop: asyncio.Event, wake: asyncio.Event) -> None:
+    busy_delay = 0.0
+
     async def process() -> float | None:
+        nonlocal busy_delay
         async with container() as scope:
             schedule = await scope.get(CheckScheduleService)
-            due = await schedule.claim_due(datetime.now(UTC))
+            now = datetime.now(UTC)
+            due = await schedule.claim_due(now)
             if not due:
                 deadline = await schedule.uow.integrations.next_check()
+                if deadline is not None and deadline <= now:
+                    # SKIP LOCKED пропустил строки, а rollback не пришлёт уведомление.
+                    busy_delay = min(0.1, busy_delay * 2) if busy_delay else 0.01
+                    return busy_delay
+                busy_delay = 0.0
                 if deadline is None:
                     return None
                 return max(0.0, (deadline - datetime.now(UTC)).total_seconds())
+        busy_delay = 0.0
         for id in due:
             # Повторная проверка будет доступна после истечения claim.
             with suppress(Exception):
