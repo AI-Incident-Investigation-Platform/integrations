@@ -5,7 +5,7 @@ from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.outbox.inbox import InboxGuard
 from aiip_kit.outbox.writer import OutboxWriter
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +54,14 @@ class UnitOfWork:
         await self._outbox.add(self._session, event, destination)
 
     async def delete_project_messages(self, project_id: UUID) -> None:
+        # До захвата строк исключаем purge_delivered, сохраняя параллельность проектов.
+        await self._session.execute(
+            select(
+                func.pg_advisory_xact_lock_shared(
+                    func.hashtext("aiip_kit.outbox.purge"), func.hashtext(outbox.name)
+                )
+            )
+        )
         await self._session.execute(
             delete(outbox).where(outbox.c.body["project_id"].astext == str(project_id))
         )

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
@@ -8,10 +9,39 @@ from aiip_kit.access.model import Principal
 from aiip_kit.errors import NotAuthenticatedError
 from cryptography.hazmat.primitives.asymmetric.rsa import generate_private_key
 from dishka import Provider, Scope, make_async_container, provide
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.core.config import cfg
 from src.core.user_auth import JwtUserAuthenticator
 from src.main import create_app
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-042")
+async def test_readiness() -> None:
+    engine = MagicMock(spec=AsyncEngine)
+    connection = AsyncMock()
+    engine.connect.return_value.__aenter__.return_value = connection
+    connection.execute.side_effect = [ConnectionError, PoolTimeout(), None, None, None, None]
+    cache = MagicMock(spec=Redis)
+    cache.ping = AsyncMock(side_effect=[ConnectionError, RedisError, False, True])
+    provider = Provider(scope=Scope.APP)
+    provider.provide(lambda: engine, provides=AsyncEngine)
+    provider.provide(lambda: cache, provides=Redis)
+    container = make_async_container(provider)
+    transport = httpx.ASGITransport(create_app(container), raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get("/health")).status_code == 200
+        engine.connect.assert_not_called()
+        cache.ping.assert_not_called()
+        statuses = [(await client.get("/ready")).status_code for _ in range(6)]
+        assert statuses == [503, 503, 503, 503, 503, 200]
+        assert engine.connect.call_count == connection.execute.await_count == 6
+        assert cache.ping.await_count == 4
+    await container.close()
 
 
 @pytest.mark.asyncio

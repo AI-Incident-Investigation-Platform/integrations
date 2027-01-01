@@ -48,11 +48,13 @@ class RepositoryService:
             service_ids=[str(value) for value in body.service_ids],
             status="untested",
         )
-        self.uow.repositories.add(row)
-        await self.uow.flush()
+        created = await self.uow.repositories.insert_unique(row)
+        if created is None:
+            await self.uow.rollback()
+            raise ValueError("Repository already exists")
         if body.credential:
-            self._add_credential(row.id, body.credential)
-        result = RepositoryRecord.from_orm(row)
+            self._add_credential(created.id, body.credential)
+        result = RepositoryRecord.from_orm(created)
         await self.uow.commit()
         return result
 

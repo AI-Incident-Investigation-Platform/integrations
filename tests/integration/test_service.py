@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from src.api.integrations.service import IntegrationService
 from src.api.repositories.dto import CreateRepository, UpdateRepository
 from src.api.repositories.service import RepositoryService
 from src.core.connectors.health import ConnectorHealthService
-from src.core.db.models import AuditEvent, HealthCheck, Integration, outbox
+from src.core.db.models import AuditEvent, Credential, HealthCheck, Integration, outbox
 from src.core.db.uow import UnitOfWork
 from src.core.projects.client import ProjectsClient
 from src.security import CredentialCipher
@@ -25,6 +26,67 @@ from src.security import CredentialCipher
 
 def projects(client: httpx.AsyncClient) -> ProjectsClient:
     return ProjectsClient(client, "https://projects.invalid")
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-041")
+async def test_rotation_during_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = os.environ.get("TEST_DATABASE_URL", "")
+    if not url or make_url(url).database != "integrations_test":
+        pytest.skip("Requires isolated integrations_test PostgreSQL database")
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    cipher = CredentialCipher({"v1": bytes(range(32))}, "v1")
+    project, owner = uuid7(), uuid7()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def public_url(value: str) -> str:
+        return value
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        assert not session.in_transaction()
+        entered.set()
+        await release.wait()
+        return httpx.Response(200)
+
+    monkeypatch.setattr("src.core.connectors.health.resolve_public_url", public_url)
+    try:
+        async with (
+            sessions() as session,
+            httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client,
+            asyncio.timeout(10),
+        ):
+            session.add(
+                Integration(
+                    id=owner,
+                    project_id=project,
+                    type="loki",
+                    name="logs",
+                    config_public={"url": "https://example.invalid"},
+                )
+            )
+            await session.commit()
+            health = ConnectorHealthService(UnitOfWork(session), cipher, client)
+            task = asyncio.create_task(health.check(owner))
+            await entered.wait()
+            async with sessions.begin() as writer:
+                key_id, value = cipher.encrypt(owner, "replacement")
+                writer.add(Credential(owner_id=owner, key_id=key_id, ciphertext=value))
+            release.set()
+            with pytest.raises(DependencyUnavailableError):
+                await task
+            async with sessions() as reader:
+                row = await reader.get(Integration, owner)
+                assert row is not None and row.status == "untested"
+                assert not await reader.scalar(
+                    select(HealthCheck).where(HealthCheck.integration_id == owner)
+                )
+                assert not await reader.scalar(
+                    select(outbox).where(outbox.c.body["project_id"].astext == str(project))
+                )
+            assert (await health.check(owner)).status == "connected"
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -199,6 +261,9 @@ async def test_repository_bindings_validate_before_writes_and_allow_repair() -> 
                 await service.create_repository(user, body, "Bearer user")
             concurrent_check = False
             created = await service.create_repository(user, body, "Bearer user")
+            with pytest.raises(ValueError, match="already exists"):
+                await service.create_repository(user, body, "Bearer user")
+            assert not session.in_transaction()
             check = CatalogService(UnitOfWork(session), Access())  # type: ignore[arg-type]
             assert await check.check_references(user, project_id, "service", service_id)
             available = False

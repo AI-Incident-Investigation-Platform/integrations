@@ -6,7 +6,7 @@ import pytest
 from cryptography.exceptions import InvalidTag
 
 from src.api.integrations.utils import public_config
-from src.api.telemetry.service import logql, promql
+from src.api.telemetry.service import TEMPLATES, logql, promql
 from src.api.telemetry.utils import bounded_window
 from src.security import CredentialCipher, PublicNetworkBackend, validate_url
 
@@ -51,7 +51,11 @@ def test_explorer_escapes_text_and_forbids_raw_promql() -> None:
     query = logql([service], '"} |= .*', project, env)
     assert query.endswith('|= "\\"} |= .*"')
     with pytest.raises(ValueError):
-        promql("sum(up)", [service])
+        promql("sum(up)", [service], project, env)
+    for template in TEMPLATES:
+        rendered = promql(template, [service], project, env)
+        assert query[1 : query.index("}")] in rendered
+        assert "$scope" not in rendered
 
 
 @pytest.mark.case(id="INT-018")

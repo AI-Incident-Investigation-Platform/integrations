@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 
 from src.core.db.models import Repository
 from src.core.db.repositories.base import BaseRepository
@@ -9,6 +10,22 @@ from src.core.db.repositories.base import BaseRepository
 
 class RepositoryRepository(BaseRepository[Repository]):
     model = Repository
+
+    async def insert_unique(self, row: Repository) -> Repository | None:
+        statement = (
+            insert(Repository)
+            .values(
+                project_id=row.project_id,
+                provider=row.provider,
+                full_name=row.full_name,
+                default_branch=row.default_branch,
+                service_ids=row.service_ids,
+                status=row.status,
+            )
+            .on_conflict_do_nothing(index_elements=["project_id", "provider", "full_name"])
+            .returning(Repository)
+        )
+        return await self._session.scalar(statement)
 
     async def references_service(self, project_id: UUID, service_id: UUID) -> bool:
         query = select(self.model.id).where(

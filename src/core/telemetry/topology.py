@@ -3,6 +3,10 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+from aiip_kit.errors import DependencyUnavailableError
+
+from src.core.telemetry.client import nanoseconds, require_type
+
 
 class TraceScopeError(ValueError):
     pass
@@ -13,10 +17,30 @@ def observation(spans: list[dict], edges: list[dict]) -> dict:
     return {"edges": edges, "window": {"from": min(times), "to": max(times)}}
 
 
+def search_results(data: dict) -> list:
+    # Tempo can omit an empty repeated field in a protobuf JSON response.
+    if "traces" not in data and isinstance(data.get("metrics"), dict) and "error" not in data:
+        return []
+    return require_type(data.get("traces"), list)
+
+
+def search_trace_id(trace: dict) -> str:
+    value = require_type(trace, dict).get("traceID")
+    trace_id = normalize_trace_id(require_type(value, str))
+    if trace_id is None:
+        raise DependencyUnavailableError("telemetry")
+    return trace_id
+
+
 def attributes(items: list[dict]) -> dict[str, str]:
-    return {
-        str(item.get("key")): str(item.get("value", {}).get("stringValue", "")) for item in items
-    }
+    tags = {}
+    for item in items:
+        attr = require_type(item, dict)
+        key = require_type(attr.get("key"), str)
+        value = require_type(attr.get("value"), dict)
+        if key in ("project.id", "environment.id", "service.id"):
+            tags[key] = require_type(value.get("stringValue"), str)
+    return tags
 
 
 def parse_trace(
@@ -24,11 +48,12 @@ def parse_trace(
 ) -> tuple[list[dict], list[dict]]:
     spans: list[dict] = []
     parents: dict[str, str] = {}
-    batches = data.get("batches", data.get("resourceSpans", []))
+    batches = require_type(data.get("batches", data.get("resourceSpans")), list)
     if len(batches) > 100:
         raise ValueError("Trace resource limit exceeded")
     for batch in batches:
-        tags = attributes(batch.get("resource", {}).get("attributes", []))
+        resource = require_type(require_type(batch, dict).get("resource"), dict)
+        tags = attributes(require_type(resource.get("attributes"), list))
         if tags.get("project.id") != str(project_id) or tags.get("environment.id") != str(
             environment_id
         ):
@@ -36,30 +61,34 @@ def parse_trace(
         try:
             service_id = UUID(tags["service.id"])
         except (KeyError, ValueError) as exc:
-            raise ValueError("Trace resource lacks service id") from exc
-        for group in batch.get("scopeSpans", batch.get("instrumentationLibrarySpans", [])):
-            for span in group.get("spans", []):
+            raise DependencyUnavailableError("telemetry") from exc
+        groups = batch.get("scopeSpans", batch.get("instrumentationLibrarySpans"))
+        for group in require_type(groups, list):
+            for span in require_type(require_type(group, dict).get("spans"), list):
                 if len(spans) >= 1000:
                     raise ValueError("Trace span limit exceeded")
-                span_id = str(span.get("spanId", ""))
-                parent = str(span.get("parentSpanId", "")) or None
-                started = int(span.get("startTimeUnixNano", 0))
-                ended = int(span.get("endTimeUnixNano", started))
+                span_id = require_type(require_type(span, dict).get("spanId"), str)
+                parent = require_type(span.get("parentSpanId", ""), str) or None
+                started = nanoseconds(span.get("startTimeUnixNano"))
+                ended = nanoseconds(span.get("endTimeUnixNano", started))
+                code = require_type(span.get("status", {}), dict).get("code", "unknown")
+                if not span_id or type(code) not in (str, int):
+                    raise DependencyUnavailableError("telemetry")
                 spans.append(
                     {
                         "span_id": span_id,
                         "parent_span_id": parent,
                         "service_id": str(service_id),
-                        "operation": str(span.get("name", ""))[:300],
+                        "operation": require_type(span.get("name", ""), str)[:300],
                         "started_at": datetime.fromtimestamp(started / 1e9, UTC).isoformat(),
                         "duration_ms": max(0, (ended - started) / 1e6),
-                        "status": str(span.get("status", {}).get("code", "unknown")),
+                        "status": str(code),
                     }
                 )
                 if parent:
                     parents[span_id] = parent
     if not spans:
-        raise ValueError("Trace has no scoped spans")
+        raise DependencyUnavailableError("telemetry")
     by_id = {span["span_id"]: span for span in spans}
     edges: dict[tuple[str, str], dict] = {}
     for span in spans:

@@ -33,6 +33,11 @@ claim recovery. History is pruned hourly. Tempo scans start when a connected
 source is available and stop when no sources remain. The scan interval
 still limits upstream traffic because Tempo does not push new traces.
 
+2026-12-31: If a check was already due at claim time but `SKIP LOCKED`
+returned no rows, the scheduler waits 10 ms, doubling up to 100 ms on
+consecutive misses. This catches rollbacks without notifications. Wake
+and stop interrupt the wait; a successful claim resets the delay.
+
 2026-11-17: Explorer uses a separate bounded HTTP pool, a 16-request semaphore, five-second
 timeout, two-megabyte response cap and no redirects. Loki filters are constructed from UUIDs
 and JSON-escaped text. Prometheus accepts only named query templates. All queries first

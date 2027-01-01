@@ -6,6 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 import httpx
+from aiip_kit.errors import DependencyUnavailableError
 from aiip_kit.messaging.message import Actor, MessageV1
 from aiip_kit.messaging.topology import Destination
 
@@ -37,10 +38,11 @@ class ConnectorHealthService:
     async def check(
         self, id: UUID, actor_id: UUID | None = None, lifecycle_version: int | None = None
     ) -> CheckResult:
-        row = await self.uow.integrations.get(id)
-        credential = await self.uow.credentials.get(id)
-        if row is None:
+        target = await self.uow.integrations.probe_target(id)
+        if target is None:
             raise ConnectorNotFoundError
+        row, credential = target
+        envelope = (credential.key_id, credential.ciphertext) if credential else None
         project_id = row.project_id
         endpoint = row.config_public["url"]
         kind = row.type
@@ -54,9 +56,18 @@ class ConnectorHealthService:
             seconds=cfg.connector_checks.interval_seconds + random.randint(-30, 30)
         )
         await guard_project(self.uow, project_id)
-        row = await self.uow.integrations.get(id, for_update=True)
-        if row is None:
+        target = await self.uow.integrations.probe_target(id, for_update=True)
+        if target is None:
             raise ConnectorNotFoundError
+        row, credential = target
+        current = (credential.key_id, credential.ciphertext) if credential else None
+        if (
+            row.config_public["url"] != endpoint
+            or current != envelope
+            or (row.last_tested_at is not None and row.last_tested_at >= result.tested_at)
+        ):
+            await self.uow.rollback()
+            raise DependencyUnavailableError("connector")
         previous = row.status
         row.status = result.status
         row.last_tested_at = result.tested_at
@@ -96,13 +107,14 @@ class ConnectorHealthService:
         try:
             await resolve_public_url(endpoint)
             path = {"prometheus": "/-/healthy", "loki": "/ready", "tempo": "/ready"}.get(kind, "")
-            response = await self._http.get(
+            async with self._http.stream(
+                "GET",
                 endpoint + path,
                 headers=headers,
                 follow_redirects=False,
                 timeout=cfg.connector_checks.http_timeout,
-            )
-            connected = 200 <= response.status_code < 300
+            ) as response:
+                connected = 200 <= response.status_code < 300
         except httpx.HTTPError, ValueError, OSError:
             connected = False
         tested_at = datetime.now(UTC)

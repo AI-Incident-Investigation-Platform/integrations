@@ -12,6 +12,19 @@ from src.core.db.repositories.base import BaseRepository
 class IntegrationRepository(BaseRepository[Integration]):
     model = Integration
 
+    async def probe_target(
+        self, id: UUID, *, for_update: bool = False
+    ) -> tuple[Integration, Credential | None] | None:
+        query = (
+            select(Integration, Credential)
+            .outerjoin(Credential, Credential.owner_id == Integration.id)
+            .where(Integration.id == id)
+        )
+        if for_update:
+            query = query.with_for_update(of=Integration).execution_options(populate_existing=True)
+        result = (await self._session.execute(query)).one_or_none()
+        return (result[0], result[1]) if result is not None else None
+
     async def references_environment(self, project_id: UUID, environment_id: UUID) -> bool:
         query = select(self.model.id).where(
             self.model.project_id == project_id, self.model.environment_id == environment_id
@@ -62,10 +75,16 @@ class IntegrationRepository(BaseRepository[Integration]):
         return TelemetrySource.from_orm(row) if row is not None else None
 
     async def topology_sources(self, after: UUID | None, limit: int) -> Sequence[TelemetrySource]:
-        query = self._sources().where(self.model.type == "tempo")
-        if after is not None:
-            query = query.where(self.model.id > after)
-        rows = await self._session.execute(query.order_by(self.model.id).limit(limit))
+        page = (
+            self._sources().where(self.model.type == "tempo").order_by(self.model.id).limit(limit)
+        )
+        if after is None:
+            rows = await self._session.execute(page)
+        else:
+            # Начинаем новый круг только при пустом хвосте, не дополняя короткую страницу.
+            tail = page.where(self.model.id > after).cte("tail")
+            restart = page.where(~select(tail.c.id).exists())
+            rows = await self._session.execute(select(tail).union_all(restart).order_by("id"))
         return [TelemetrySource.from_orm(row) for row in rows]
 
     async def delete_project(self, project_id: UUID) -> None:

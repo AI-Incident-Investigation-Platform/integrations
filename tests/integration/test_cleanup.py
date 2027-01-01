@@ -11,7 +11,7 @@ from aiip_kit.messaging.amqp import to_amqp
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import events_exchange
 from dishka import Provider, Scope, make_async_container, provide
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -122,6 +122,29 @@ async def test_project_deletion_removes_secrets_and_acknowledges_once() -> None:
                 .all()
             )
             assert [row["type"] for row in rows] == ["cleanup.completed"]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-048")
+async def test_outbox_cleanup_shares_purge_lock() -> None:
+    url = os.environ.get("TEST_DATABASE_URL", "")
+    if not url or make_url(url).database != "integrations_test":
+        pytest.skip("Requires isolated integrations_test PostgreSQL database")
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine)
+    key = "hashtext('aiip_kit.outbox.purge'), hashtext('outbox')"
+    exclusive = text(f"SELECT pg_try_advisory_xact_lock({key})")
+    shared = text(f"SELECT pg_try_advisory_xact_lock_shared({key})")
+    try:
+        async with sessions() as cleanup, sessions() as observer:
+            await UnitOfWork(cleanup).delete_project_messages(uuid7())
+            assert await observer.scalar(exclusive) is False
+            assert await observer.scalar(shared) is True
+            await observer.rollback()
+            await cleanup.rollback()
+            assert await observer.scalar(exclusive) is True
     finally:
         await engine.dispose()
 

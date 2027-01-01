@@ -1,15 +1,80 @@
+import gzip
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid7
 
 import httpx
 import pytest
+from aiip_kit.access.model import Principal
+from aiip_kit.errors import DependencyUnavailableError
 
-from src.api.telemetry.dto import LogSearch
+from src.api.telemetry.dto import LogSearch, MetricQuery
 from src.api.telemetry.service import TelemetryService
+from src.core.config import cfg
 from src.core.telemetry.client import TelemetryClient
 from src.core.telemetry.topology import normalize_trace_id
 from src.security import CredentialCipher
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-043")
+async def test_unexpected_compression(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cfg.telemetry, "max_response_bytes", 1024)
+    reads = []
+    encoding = []
+
+    class Compressed(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            reads.append(size)
+            yield payload
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        encoding.append(request.headers.get("accept-encoding") == "identity")
+        return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=Compressed())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = TelemetryClient(http)
+        rejected = []
+        for size in (512, 1024, 8192):
+            payload = gzip.compress(b"{}" + b" " * (size - 2))
+            assert len(payload) < 1024
+            try:
+                await client.get("https://example.invalid", {}, {})
+            except DependencyUnavailableError:
+                rejected.append(size)
+            except ValueError:
+                pass
+        assert reads == []
+        assert all(encoding)
+        assert rejected == [512, 1024, 8192]
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-040")
+async def test_response_limit_and_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cfg.telemetry, "max_response_bytes", 8)
+
+    class Oversized(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b" " * 8
+            yield b" "
+            pytest.fail("Read past the response limit")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/large":
+            return httpx.Response(200, stream=Oversized())
+        if request.url.path == "/timeout":
+            raise httpx.ReadTimeout("offline")
+        return httpx.Response(200, content=b"      {}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = TelemetryClient(http)
+        with pytest.raises(ValueError, match="too large"):
+            await client.get("https://example.invalid/large", {}, {})
+        with pytest.raises(DependencyUnavailableError):
+            await client.get("https://example.invalid/timeout", {}, {})
+        assert await client.get("https://example.invalid/ok", {}, {}) == {}
 
 
 class Access:
@@ -30,6 +95,70 @@ def explorer_with(client: httpx.AsyncClient) -> TelemetryService:
 
     explorer._endpoint = endpoint  # type: ignore[method-assign]
     return explorer
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="INT-044")
+@pytest.mark.parametrize(
+    ("kind", "bad"),
+    [
+        ("metrics", {"data": None}),
+        ("metrics", {"data": {}}),
+        ("metrics", {"data": {"result": [{"metric": {}, "values": [[0, None]]}]}}),
+        ("metrics", {"data": {"result": [None]}}),
+        ("logs", {"data": {"result": None}}),
+        ("logs", {"data": {"result": [{"stream": None, "values": []}]}}),
+        ("logs", {"data": {"result": [{"stream": {}, "values": None}]}}),
+        ("traces", {"traces": None}),
+        ("traces", {"traces": [{"traceID": None}]}),
+        ("traces", {"error": "failed"}),
+        ("detail", {"batches": [None]}),
+        ("detail", {"resourceSpans": [{"resource": {"attributes": [None]}}]}),
+    ],
+)
+async def test_invalid_source(kind: str, bad: dict) -> None:
+    project, env, service = uuid7(), uuid7(), uuid7()
+    end = datetime.now(UTC)
+    start = end - timedelta(minutes=1)
+    user = Principal(user_id=uuid7(), session_id=uuid7())
+    window: dict = {
+        "project_id": project,
+        "environment_id": env,
+        "service_ids": [service],
+        "start": start,
+        "end": end,
+    }
+    response = bad
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=response)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        explorer = explorer_with(http)
+
+        async def query() -> dict:
+            if kind == "metrics":
+                metric = MetricQuery(**window, step_seconds=10, query_id="service_up")
+                return await explorer.metrics(user, metric)
+            if kind == "logs":
+                logs = LogSearch(**window, query="", limit=10, cursor=None)
+                return await explorer.logs(user, logs)
+            if kind == "detail":
+                return await explorer.trace_detail(user, "a" * 16, project, env)
+            return await explorer.traces(user, project, env, service, start, end)
+
+        with pytest.raises(DependencyUnavailableError):
+            await query()
+        if kind != "detail":
+            response = {"traces": []} if kind == "traces" else {"data": {"result": []}}
+            assert (await query())["series" if kind == "metrics" else "items"] == []
+        if kind == "metrics":
+            points = [[end.timestamp(), "1"], [end.timestamp() + 10, "NaN"]]
+            response = {"data": {"result": [{"metric": {}, "values": points}]}}
+            assert (await query())["series"] == [{"labels": {}, "points": points}]
+        if kind == "traces":
+            response = {"metrics": {}}
+            assert (await query())["items"] == []
 
 
 @pytest.mark.case(id="INT-010")

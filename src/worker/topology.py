@@ -13,10 +13,11 @@ from aiip_kit.outbox.schedule import run_scheduled
 from dishka import AsyncContainer
 
 from src.core.config import cfg
+from src.core.db.connection import PostgresConnectionRefused
 from src.core.db.uow import UnitOfWork
 from src.core.projects.bindings import guard_project
 from src.core.telemetry.client import TelemetryClient
-from src.core.telemetry.topology import normalize_trace_id, observation, parse_trace
+from src.core.telemetry.topology import observation, parse_trace, search_results, search_trace_id
 from src.security import CredentialCipher, resolve_public_url
 
 log = logging.getLogger(__name__)
@@ -46,10 +47,6 @@ class TopologyService:
         rows = await self.uow.integrations.topology_sources(
             cursor.after, cfg.telemetry.topology_source_batch_size
         )
-        if not rows and cursor.after is not None:
-            rows = await self.uow.integrations.topology_sources(
-                None, cfg.telemetry.topology_source_batch_size
-            )
         cursor.after = rows[-1].id if rows else None
         sources = []
         for row in rows:
@@ -72,7 +69,7 @@ class TopologyService:
         for source in sources:
             try:
                 await self._scan_source(source, now)
-            except (httpx.HTTPError, ValueError, OSError) as exc:
+            except (httpx.HTTPError, ValueError, OSError, DependencyUnavailableError) as exc:
                 await self.uow.rollback()
                 log.warning("Tempo topology source failed: %s", type(exc).__name__)
         return bool(sources)
@@ -91,10 +88,8 @@ class TopologyService:
             },
             source.headers,
         )
-        for trace in search.get("traces", [])[:10]:
-            trace_id = normalize_trace_id(trace.get("traceID", ""))
-            if trace_id is None:
-                continue
+        for trace in search_results(search)[:10]:
+            trace_id = search_trace_id(trace)
             data = await self._client.get(endpoint + "/api/traces/" + trace_id, {}, source.headers)
             try:
                 spans, edges = parse_trace(data, source.project_id, source.environment_id)
@@ -104,6 +99,9 @@ class TopologyService:
                 continue
             try:
                 await guard_project(self.uow, source.project_id)
+            except PostgresConnectionRefused:
+                # scan откатит транзакцию и запишет ошибку источника.
+                raise
             except DependencyUnavailableError:
                 return
             identity = f"{source.id}:{trace_id}"
