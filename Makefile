@@ -86,7 +86,8 @@ migrate-job: check-image
 	@$(KUBECTL) wait --for=condition=complete job/$(SERVICE)-migrate --timeout=180s || { $(KUBECTL) logs job/$(SERVICE)-migrate; exit 1; }
 
 deploy: check-image
-	@grep -rq "image: aiip-$(SERVICE):dev" k8s/ || { echo "в k8s/ нет image: aiip-$(SERVICE):dev — замена образа не сработает"; exit 1; }
+	@grep -qx '[[:space:]]*image: aiip-$(SERVICE):dev' k8s/deployment.yaml || \
+		{ echo "в k8s/deployment.yaml нет image: aiip-$(SERVICE):dev — замена образа не сработает"; exit 1; }
 	@set -o pipefail; kubectl kustomize k8s | sed 's|image: aiip-$(SERVICE):dev$$|image: $(IMAGE)|' | $(KUBECTL) apply -f -
 	@$(KUBECTL) rollout status deployment/$(SERVICE) --timeout=180s || { $(KUBECTL) rollout undo deployment/$(SERVICE); exit 1; }
 

@@ -219,7 +219,7 @@ async def test_write_routes_reject_foreign_references_before_persisting(
                 uow.audit.add.assert_not_called()
                 uow.integrations.get.assert_not_called()
                 uow.integrations.add.assert_not_called()
-                uow.repositories.add.assert_not_called()
+                uow.repositories.insert_unique.assert_not_called()
                 uow.repositories.get.assert_not_called()
                 uow.flush.assert_not_awaited()
                 uow.catalog_guards.unchanged.return_value = True

@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: integrations
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: apps-integrations-ratelimit@kubernetescrd
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api/v1/integration-types
+            pathType: Exact
+            backend: &integrations_http
+              service: {name: integrations, port: {name: http}}
+          - path: /api/v1/integrations
+            pathType: Prefix
+            backend: *integrations_http
+          - path: /api/v1/repositories
+            pathType: Prefix
+            backend: *integrations_http
+          - path: /api/v1/telemetry
+            pathType: Prefix
+            backend: *integrations_http

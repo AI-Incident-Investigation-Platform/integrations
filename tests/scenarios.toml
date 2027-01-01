@@ -1,4 +1,16 @@
 [[scenario]]
+id = "INT-040"
+title = "Чтение телеметрии останавливается на границе размера, после таймаута возможен повтор"
+layer = "unit"
+domain = "telemetry"
+
+[[scenario]]
+id = "INT-041"
+title = "Смена ключа во время проверки отменяет запись результата для старого ключа"
+layer = "integration"
+domain = "integrations"
+
+[[scenario]]
 id = "INT-025"
 title = "После удаления сервиса каталог отклоняет весь список привязок"
 layer = "unit"
@@ -47,6 +59,12 @@ layer = "integration"
 domain = "cleanup"
 
 [[scenario]]
+id = "INT-048"
+title = "Удаление сообщений проекта держит общую блокировку до завершения транзакции"
+layer = "integration"
+domain = "cleanup"
+
+[[scenario]]
 id = "INT-002"
 title = "Команда удаления проекта приходит через RabbitMQ"
 layer = "integration"
@@ -75,6 +93,18 @@ id = "INT-006"
 title = "Топология публикуется один раз для каждого trace"
 layer = "integration"
 domain = "topology_scan"
+
+[[scenario]]
+id = "INT-049"
+title = "Сканер читает хвост списка источников и возвращается к началу за один запрос на проход"
+layer = "integration"
+domain = "topology_scan"
+
+[[scenario]]
+id = "INT-050"
+title = "Пул заменяет закрытое в простое соединение до выдачи и сохраняет рабочее"
+layer = "integration"
+domain = "database"
 
 [[scenario]]
 id = "INT-007"
@@ -189,3 +219,57 @@ id = "RELEASE-001"
 title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
 layer = "unit"
 domain = "architecture"
+
+[[scenario]]
+id = "INT-DEPLOY-001"
+title = "Выкатка передаёт новый образ Deployment и ждёт rollout только после успешного apply"
+layer = "unit"
+domain = "tooling"
+
+[[scenario]]
+id = "INT-DEPLOY-002"
+title = "Выкатка останавливается до apply при отсутствии или подмене образа Deployment"
+layer = "unit"
+domain = "tooling"
+
+[[scenario]]
+id = "INT-042"
+title = "Readiness отражает отказ и восстановление БД и кеша, liveness обходится без сети"
+layer = "unit"
+domain = "health"
+
+[[scenario]]
+id = "INT-043"
+title = "Клиент отклоняет сжатый ответ до чтения"
+layer = "unit"
+domain = "telemetry"
+
+[[scenario]]
+id = "INT-044"
+title = "Explorer отличает повреждённые ответы источников от пустой выборки"
+layer = "unit"
+domain = "telemetry"
+
+[[scenario]]
+id = "INT-045"
+title = "Ожидание пула или блокировки завершается 503, неизвестный исход commit сохраняет 500"
+layer = "unit"
+domain = "observability"
+
+[[scenario]]
+id = "INT-047"
+title = "Отказ открытия PostgreSQL означает недоступность зависимости и повтор очистки"
+layer = "unit"
+domain = "database"
+
+[[scenario]]
+id = "INT-046"
+title = "При отмене записи статус учитывается только после отправки заголовков"
+layer = "unit"
+domain = "observability"
+
+[[scenario]]
+id = "INT-051"
+title = "При занятых строках ожидание растёт до предела и сбрасывается после проверки"
+layer = "unit"
+domain = "worker"

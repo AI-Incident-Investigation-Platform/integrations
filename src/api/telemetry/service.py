@@ -8,6 +8,7 @@ from uuid import UUID
 
 from aiip_kit.access.checker import AccessChecker
 from aiip_kit.access.model import Principal
+from aiip_kit.errors import DependencyUnavailableError
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 
@@ -16,46 +17,64 @@ from src.api.telemetry.dto import LogSearch, MetricQuery
 from src.api.telemetry.utils import bounded_window, decode_cursor, encode_cursor
 from src.core.db.uow import UnitOfWork
 from src.core.projects.bindings import guard_project
-from src.core.telemetry.client import TelemetryClient
+from src.core.telemetry.client import TelemetryClient, nanoseconds, require_type
 from src.core.telemetry.topology import (
     TraceScopeError,
-    normalize_trace_id,
     observation,
     parse_trace,
+    search_results,
+    search_trace_id,
 )
 from src.security import CredentialCipher, resolve_public_url
 
 TEMPLATES = {
-    "http_5xx_rate": 'sum(rate(http_requests_total{status=~"5..",service_id=~"{services}"}[5m]))',
+    "http_5xx_rate": 'sum(rate(http_requests_total{status=~"5..",$scope}[5m]))',
     "http_p95_latency": (
         "histogram_quantile(0.95,sum by(le)(rate("
-        'http_request_duration_seconds_bucket{service_id=~"{services}"}[5m])))'
+        "http_request_duration_seconds_bucket{$scope}[5m])))"
     ),
-    "http_request_rate": 'sum(rate(http_requests_total{service_id=~"{services}"}[5m]))',
-    "db_pool_checked_out": 'sum(db_pool_checked_out{service_id=~"{services}"})',
-    "db_pool_timeouts": 'sum(rate(db_pool_timeouts_total{service_id=~"{services}"}[5m]))',
-    "pod_restarts": 'sum(kube_pod_container_status_restarts_total{service_id=~"{services}"})',
-    "service_up": 'max(up{service_id=~"{services}"})',
+    "http_request_rate": "sum(rate(http_requests_total{$scope}[5m]))",
+    "db_pool_checked_out": "sum(db_pool_checked_out{$scope})",
+    "db_pool_timeouts": "sum(rate(db_pool_timeouts_total{$scope}[5m]))",
+    "pod_restarts": "sum(kube_pod_container_status_restarts_total{$scope})",
+    "service_up": "max(up{$scope})",
 }
 
 
-def promql(query_id: str, service_ids: list[UUID]) -> str:
+def promql(query_id: str, service_ids: list[UUID], project_id: UUID, environment_id: UUID) -> str:
     if query_id not in TEMPLATES or not service_ids:
         raise ValueError("A known query and at least one service are required")
-    return TEMPLATES[query_id].format(services="|".join(map(str, service_ids)))
+    return TEMPLATES[query_id].replace("$scope", _scope(service_ids, project_id, environment_id))
 
 
-def logql(service_ids: list[UUID], text: str, project_id: UUID, environment_id: UUID) -> str:
+def _scope(service_ids: list[UUID], project_id: UUID, environment_id: UUID) -> str:
     if not service_ids:
         raise ValueError("At least one service is required")
-    selector = ",".join(
+    return ",".join(
         [
             f'project_id="{project_id}"',
             f'environment_id="{environment_id}"',
             'service_id=~"' + "|".join(map(str, service_ids)) + '"',
         ]
     )
-    return "{" + selector + "} |= " + json.dumps(text)
+
+
+def logql(service_ids: list[UUID], text: str, project_id: UUID, environment_id: UUID) -> str:
+    return "{" + _scope(service_ids, project_id, environment_id) + "} |= " + json.dumps(text)
+
+
+def _results(response: dict, kind: str) -> list:
+    data = require_type(response.get("data"), dict)
+    if response.get("status", "success") != "success" or data.get("resultType", kind) != kind:
+        raise DependencyUnavailableError("telemetry")
+    return require_type(data.get("result"), list)
+
+
+def _labels(value: object) -> dict:
+    labels = require_type(value, dict)
+    if not all(isinstance(item, str) for item in labels.values()):
+        raise DependencyUnavailableError("telemetry")
+    return labels
 
 
 class TelemetryService:
@@ -84,7 +103,10 @@ class TelemetryService:
             headers["Authorization"] = f"Bearer {secret}"
         endpoint = row.config_public["url"]
         await self.uow.rollback()
-        return await resolve_public_url(endpoint), headers
+        try:
+            return await resolve_public_url(endpoint), headers
+        except OSError as exc:
+            raise DependencyUnavailableError("telemetry") from exc
 
     async def _get(self, url: str, params: dict, headers: dict[str, str]) -> dict:
         return await self.client.get(url, params, headers)
@@ -133,12 +155,15 @@ class TelemetryService:
             headers,
         )
         records = []
-        streams = data.get("data", {}).get("result", [])
+        streams = _results(data, "streams")
         if len(streams) > 20:
             raise ValueError("Too many log streams")
-        raw_count = sum(len(stream.get("values", [])) for stream in streams)
-        for stream in streams:
-            labels = stream.get("stream", {})
+        raw_count = 0
+        for item in streams:
+            stream = require_type(item, dict)
+            labels = _labels(stream.get("stream"))
+            values = require_type(stream.get("values"), list)
+            raw_count += len(values)
             try:
                 service_id = UUID(labels["service_id"])
             except KeyError, ValueError:
@@ -151,10 +176,13 @@ class TelemetryService:
                 continue
             service = str(service_id)
             label_key = json.dumps(labels, sort_keys=True)
-            for stamp, message in stream.get("values", []):
-                nanos = int(stamp)
+            for pair in values:
+                if not isinstance(pair, list) or len(pair) != 2:
+                    raise DependencyUnavailableError("telemetry")
+                nanos = nanoseconds(pair[0])
+                message = require_type(pair[1], str)
                 if start_ns <= nanos < boundary:
-                    records.append((nanos, service, str(message), label_key, labels))
+                    records.append((nanos, service, message, label_key, labels))
         records.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
         if body.cursor:
             records = [
@@ -195,7 +223,9 @@ class TelemetryService:
         data = await self._get(
             endpoint + "/api/v1/query_range",
             {
-                "query": promql(body.query_id, body.service_ids),
+                "query": promql(
+                    body.query_id, body.service_ids, body.project_id, body.environment_id
+                ),
                 "start": body.start.timestamp(),
                 "end": body.end.timestamp(),
                 "step": body.step_seconds,
@@ -203,10 +233,20 @@ class TelemetryService:
             headers,
         )
         series = []
-        for entry in data.get("data", {}).get("result", [])[:50]:
-            series.append(
-                {"labels": entry.get("metric", {}), "points": entry.get("values", [])[:2001]}
-            )
+        for item in _results(data, "matrix")[:50]:
+            entry = require_type(item, dict)
+            labels = _labels(entry.get("metric"))
+            points = require_type(entry.get("values"), list)[:2001]
+            for point in points:
+                if (
+                    not isinstance(point, list)
+                    or len(point) != 2
+                    or type(point[0]) not in (int, float)
+                    or not -(2**63) <= point[0] < 2**63
+                    or not isinstance(point[1], str)
+                ):
+                    raise DependencyUnavailableError("telemetry")
+            series.append({"labels": labels, "points": points})
         return {"series": series}
 
     async def traces(
@@ -269,7 +309,7 @@ class TelemetryService:
                 headers,
             )
             requests += 1
-            found = data.get("traces", [])
+            found = search_results(data)
             if len(found) > 100:
                 if segment_end - segment_start <= 1:
                     raise ValueError("Trace interval is too dense to page safely")
@@ -278,12 +318,9 @@ class TelemetryService:
                 continue
             candidates = []
             for trace in found:
-                trace_id = normalize_trace_id(trace.get("traceID", ""))
-                try:
-                    started_nanos = int(trace["startTimeUnixNano"])
-                except KeyError, TypeError, ValueError:
-                    continue
-                if trace_id is not None and segment_start <= started_nanos / 1e9 < segment_end:
+                trace_id = search_trace_id(trace)
+                started_nanos = nanoseconds(trace.get("startTimeUnixNano"))
+                if segment_start <= started_nanos / 1e9 < segment_end:
                     candidates.append((started_nanos, trace_id))
 
             async def validated_trace(started_nanos: int, trace_id: str) -> dict | None:

@@ -1,9 +1,11 @@
+from aiip_kit.errors import TransientError
 from aiip_kit.messaging.consumer import Binding, Consumer, QueueSpec
 from aiip_kit.messaging.message import Actor, MessageV1
 from aiip_kit.messaging.topology import Destination, events_exchange
 from aio_pika.abc import AbstractChannel
 from dishka import AsyncContainer
 
+from src.core.db.connection import PostgresConnectionRefused
 from src.core.db.uow import UnitOfWork
 
 
@@ -54,6 +56,7 @@ async def start_cleanup_consumer(channel: AbstractChannel, container: AsyncConta
         QueueSpec(
             "integrations.projects-events",
             [Binding(events_exchange("projects"), "topic", "project.deleting")],
+            transient=(TransientError, PostgresConnectionRefused),
         ),
         handle,
     ).start()
